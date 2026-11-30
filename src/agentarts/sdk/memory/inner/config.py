@@ -920,9 +920,12 @@ class TextMessage:
             "role": self.role,
             "parts": [{"type": "text", "text": self.content}]
         }
-        if self.actor_id is not None:
+        # Truthy checks: an empty-string actor_id/assistant_id would be sent as
+        # present-but-empty, which the backend rejects (size must be 1-64 when
+        # the field is present).
+        if self.actor_id:
             result["actor_id"] = self.actor_id
-        if self.assistant_id is not None:
+        if self.assistant_id:
             result["assistant_id"] = self.assistant_id
         if self.meta:
             result["meta"] = self.meta

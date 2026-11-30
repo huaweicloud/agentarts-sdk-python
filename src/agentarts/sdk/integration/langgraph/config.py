@@ -73,10 +73,13 @@ class CheckpointerConfig(BaseModel):
             msg = "RunableConfig has no thread_id parameter in AgentArtsMemorySessionSaver"
             raise ValueError(msg)
 
+        # Empty-string actor_id/assistant_id are normalized to None: sending them
+        # as-is makes the backend reject the whole request with HTTP 400
+        # ("size must be between 1 and 64").
         return cls(
             thread_id=thread_id,
-            actor_id=configurable.get("actor_id"),
-            assistant_id=configurable.get("assistant_id"),
+            actor_id=configurable.get("actor_id") or None,
+            assistant_id=configurable.get("assistant_id") or None,
             checkpoint_ns=configurable.get("checkpoint_ns"),
             checkpoint_id=configurable.get("checkpoint_id"),
         )

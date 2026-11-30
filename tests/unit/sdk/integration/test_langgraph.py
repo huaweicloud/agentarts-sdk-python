@@ -38,6 +38,26 @@ class TestCheckpointerConfig:
         with pytest.raises(ValueError):
             CheckpointerConfig.from_runnable_config(runnable_config)
 
+    def test_from_runnable_config_normalizes_empty_ids_to_none(self):
+        """Empty-string actor_id/assistant_id normalize to None (the backend
+        rejects present-but-empty values with HTTP 400); non-empty values pass
+        through unchanged."""
+        from agentarts.sdk.integration.langgraph.config import CheckpointerConfig
+
+        runnable_config = {
+            "configurable": {
+                "thread_id": "conv-123",
+                "actor_id": "",
+                "assistant_id": "assistant-789",
+            }
+        }
+
+        config = CheckpointerConfig.from_runnable_config(runnable_config)
+
+        assert config.thread_id == "conv-123"
+        assert config.actor_id is None
+        assert config.assistant_id == "assistant-789"
+
     def test_from_runnable_config_empty_configurable(self):
         """Test with empty configurable dict"""
         from agentarts.sdk.integration.langgraph.config import CheckpointerConfig
