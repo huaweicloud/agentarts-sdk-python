@@ -256,7 +256,13 @@ class AgentArtsRuntimeApp(Starlette):
                 USER_ID_HEADER,
                 "may only contain letters, digits, hyphen and underscore, with a maximum length of 128 characters",
             )
-        
+
+        mcp_session_id = request.headers.get(MCP_SESSION_ID_HEADER)
+        if mcp_session_id is not None and not re.fullmatch(USER_ID_PATTERN, mcp_session_id):
+            return self._contract_error(
+                MCP_SESSION_ID_HEADER,
+                "may only contain letters, digits, hyphen and underscore, with a maximum length of 128 characters",
+            )
         return None
 
     
