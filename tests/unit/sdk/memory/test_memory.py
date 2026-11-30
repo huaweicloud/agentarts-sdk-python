@@ -260,6 +260,57 @@ class TestMemorySession:
         mock_data_plane.get_message.assert_called_once_with("msg-1", "space-123", "session-456")
 
 
+class TestTextMessageSerialization:
+    """Tests for TextMessage request serialization."""
+
+    def test_empty_ids_are_omitted(self):
+        """Empty-string actor_id/assistant_id are omitted from the request dict
+        instead of being sent present-but-empty, which the backend rejects
+        (size must be between 1 and 64)."""
+        from agentarts.sdk.memory import TextMessage
+
+        message = TextMessage(
+            role="user",
+            content="hello",
+            actor_id="",
+            assistant_id="",
+        )
+
+        result = message.to_dict()
+
+        assert result["role"] == "user"
+        assert result["parts"] == [{"type": "text", "text": "hello"}]
+        assert "actor_id" not in result
+        assert "assistant_id" not in result
+
+    def test_non_empty_ids_are_included(self):
+        """Non-empty actor_id/assistant_id are included in the request dict."""
+        from agentarts.sdk.memory import TextMessage
+
+        message = TextMessage(
+            role="assistant",
+            content="hi",
+            actor_id="user-1",
+            assistant_id="assistant-2",
+        )
+
+        result = message.to_dict()
+
+        assert result["actor_id"] == "user-1"
+        assert result["assistant_id"] == "assistant-2"
+
+    def test_none_ids_are_omitted(self):
+        """None actor_id/assistant_id keep being omitted (unchanged behavior)."""
+        from agentarts.sdk.memory import TextMessage
+
+        message = TextMessage(role="system", content="hi")
+
+        result = message.to_dict()
+
+        assert "actor_id" not in result
+        assert "assistant_id" not in result
+
+
 class TestMemorySearchFilter:
     """Tests for MemorySearchFilter search options."""
 
