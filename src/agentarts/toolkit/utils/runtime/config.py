@@ -9,7 +9,7 @@ import platform as platform_module
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class NetworkProtocol(str, Enum):
@@ -319,6 +319,23 @@ class NetworkConfig(BaseModel):
     model_config = {
         "extra": "allow",
     }
+
+    @model_serializer(mode="wrap")
+    def _serialize_without_empty_vpc_config(self, handler: Any) -> dict[str, Any]:
+        """Drop an unconfigured vpc_config from every serialization.
+
+        The default public config carries a placeholder vpc_config whose
+        vpc_id/subnet_id are unset; sending it makes the control plane reject
+        agent creation. Only a VPC endpoint that names both ids keeps the
+        block, and empty lists/objects inside it are dropped too.
+        """
+        data = handler(self)
+        vpc = data.pop("vpc_config", None)
+        if vpc is not None:
+            vpc = {k: v for k, v in vpc.items() if v not in (None, [], {})}
+            if vpc.get("vpc_id") and vpc.get("subnet_id"):
+                data["vpc_config"] = vpc
+        return dict(data)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert configuration to dictionary."""
