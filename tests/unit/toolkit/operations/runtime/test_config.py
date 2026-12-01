@@ -28,9 +28,11 @@ from agentarts.toolkit.utils.runtime.config import (
     CustomJWTAuthConfig,
     InboundIdentityConfig,
     LifecycleConfig,
+    NetworkConfig,
     SessionStorageConfig,
     SfsTurboConfig,
     StorageConfig,
+    VpcConfig,
 )
 
 
@@ -636,6 +638,35 @@ class TestStorageConfig:
         assert runtime.storage_config.sfs_turbo.sfs_turbo_id is None
         assert runtime.storage_config.sfs_turbo.mount_path is None
         assert runtime.storage_config.sfs_turbo.read_only is None
+
+
+class TestNetworkConfig:
+    """NetworkConfig serialization: an unconfigured vpc_config must not leak."""
+
+    def test_default_public_omits_vpc_config(self):
+        assert NetworkConfig().to_dict() == {"network_mode": "PUBLIC"}
+
+    def test_placeholder_falsey_fields_omit_vpc_config(self):
+        """The init template's null/empty VPC block must not reach the payload."""
+        config = NetworkConfig(
+            network_mode="PUBLIC",
+            vpc_config=VpcConfig(vpc_id=None, subnet_id=None, security_group_id=[]),
+        )
+        assert config.to_dict() == {"network_mode": "PUBLIC"}
+
+    def test_vpc_config_kept_when_ids_set(self):
+        config = NetworkConfig(
+            network_mode="VPC",
+            vpc_config=VpcConfig(vpc_id="vpc-1", subnet_id="subnet-1"),
+        )
+        assert config.to_dict() == {
+            "network_mode": "VPC",
+            "vpc_config": {"vpc_id": "vpc-1", "subnet_id": "subnet-1"},
+        }
+
+    def test_yaml_roundtrip_does_not_reintroduce_vpc_config(self):
+        """model_dump() backs config-file rewrites, so it must drop it too."""
+        assert "vpc_config" not in NetworkConfig().model_dump(mode="json")
 
 
 class TestLifecycleConfig:

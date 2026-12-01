@@ -282,10 +282,6 @@ agents:
 
       network_config:
         network_mode: PUBLIC
-        vpc_config:
-          vpc_id: null
-          subnet_id: null
-          security_group_id: []
 
       identity_configuration:
         authorizer_type: IAM
