@@ -1107,11 +1107,11 @@ class RuntimeClient:
         Raises:
             ValueError: If ``recursive`` is not a bool.
         """
+        from agentarts.sdk.runtime.model import SESSION_HEADER, USER_ID_HEADER
+
         if not isinstance(recursive, bool):
             msg = f"recursive must be a bool, got {type(recursive).__name__}"
             raise ValueError(msg)
-
-        from agentarts.sdk.runtime.model import SESSION_HEADER, USER_ID_HEADER
 
         api_endpoint = f"/runtimes/{agent_name}/download-files"
         headers: dict[str, str] = {SESSION_HEADER: session_id}
