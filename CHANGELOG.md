@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Network errors in memory HTTP clients no longer reported as HTTP 503; they now use `status_code=0` (no server response) with the original exception preserved via `__cause__`
 - 2xx responses with non-JSON bodies are now classified as `PARSE_ERROR` instead of being mislabeled as network errors
 - `delete_thread` / `adelete_thread` now clean up the persisted-count tracking even when session deletion fails (via `try/finally`)
+- `RuntimeClient.download_files` now validates that `recursive` is a bool (`ValueError` otherwise); the check runs before any request is sent and lets only `True`/`False` through, so the backend can only ever receive `true`/`false`
 
 
 ## [0.1.3] - 2026-06-06

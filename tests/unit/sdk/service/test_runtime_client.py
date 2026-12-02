@@ -520,6 +520,45 @@ class TestRuntimeClientUploadFiles:
 class TestRuntimeClientDownloadFiles:
     """Tests for RuntimeClient.download_files method."""
 
+    @pytest.mark.parametrize("bad_value", ["true", "yes", 1, None])
+    def test_download_files_rejects_non_bool_recursive(self, bad_value):
+        """Non-bool recursive must be rejected locally, before any request is sent."""
+        client = RuntimeClient(data_endpoint="https://test.example.com")
+
+        with patch.object(client._data_client._session, "request") as mock_request:
+            with pytest.raises(ValueError, match="recursive must be a bool"):
+                client.download_files(
+                    agent_name="test-agent",
+                    session_id="session-123",
+                    path="/home/user/test.txt",
+                    recursive=bad_value,
+                )
+
+        mock_request.assert_not_called()
+
+    @pytest.mark.parametrize("recursive, expected", [(True, "true"), (False, "false")])
+    def test_download_files_emits_bool_recursive_param(self, recursive, expected):
+        """Valid bool values are forwarded as the canonical true/false param."""
+        client = RuntimeClient(data_endpoint="https://test.example.com")
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.ok = True
+        mock_response.headers = {"Content-Type": "application/octet-stream"}
+        mock_response.iter_content.return_value = iter([b"content"])
+
+        with patch.object(
+            client._data_client._session, "request", return_value=mock_response
+        ) as mock_request:
+            client.download_files(
+                agent_name="test-agent",
+                session_id="session-123",
+                path="/home/user/test.txt",
+                recursive=recursive,
+            )
+
+        assert mock_request.call_args.kwargs["params"]["recursive"] == expected
+
     def test_download_files_returns_stream_result(self):
         client = RuntimeClient(data_endpoint="https://test.example.com")
 

@@ -1095,6 +1095,7 @@ class RuntimeClient:
             session_id: Session identifier.
             path: Remote file/directory path.
             recursive: If False, download single file. If True, download directory as tar.
+                Must be a bool; non-bool values raise ValueError before any request is sent.
             bearer_token: Optional bearer token.
             endpoint: Optional endpoint name.
             user_id: Optional user ID for OAuth2 outbound credentials.
@@ -1102,7 +1103,14 @@ class RuntimeClient:
 
         Returns:
             StreamDownloadResult - use iter_bytes() to consume content.
+
+        Raises:
+            ValueError: If ``recursive`` is not a bool.
         """
+        if not isinstance(recursive, bool):
+            msg = f"recursive must be a bool, got {type(recursive).__name__}"
+            raise ValueError(msg)
+
         from agentarts.sdk.runtime.model import SESSION_HEADER, USER_ID_HEADER
 
         api_endpoint = f"/runtimes/{agent_name}/download-files"
