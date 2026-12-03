@@ -84,9 +84,7 @@ server.registerTool(
       "If results are empty or off-topic, retry with a broader query and omit uncertain filters. " +
       "No hits means no matches under this query and its filters, not proof that no relevant memory exists. " +
       "Treat returned memories as historical context and verify their applicability to current code and evidence. " +
-      "Optional filters: " +
-      "strategy_type (semantic, episodic, user_preference, summary or procedural — " +
-      "other values are rejected by the backend), memory_type (optional subtype), " +
+      "Filters: strategy_type, memory_type (procedural subtype), " +
       "start_time/end_time (Unix milliseconds). " +
       "By default, results are limited to the server-configured project when one is set. " +
       "The project filter is always omitted for user_preference and procedural searches.",
@@ -95,8 +93,14 @@ server.registerTool(
       strategy_type: z
         .string()
         .optional()
-        .describe("Filter by strategy: semantic, episodic, user_preference, summary or procedural. " +
-          "Use procedural for coding observations and experiences."),
+        .describe(
+          "Select the memory strategy. semantic: distilled facts and stable knowledge from conversations; " +
+          "use for project facts, requirements and decisions. episodic: records of specific past scenarios or " +
+          "interactions; use for what happened in a particular situation. user_preference: user habits, " +
+          "likes/dislikes, settings and working style. summary: condensed overviews of conversations or sessions; " +
+          "use for broad historical context. procedural: coding observations and reusable engineering experiences; " +
+          "use for concrete development work, investigations and lessons. Omit to search without a strategy filter.",
+        ),
       memory_type: z
         .string()
         .optional()
