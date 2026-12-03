@@ -30,16 +30,27 @@ function mockHandler(req, res) {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
-    calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: body ? JSON.parse(body) : null });
+    const requestBody = body ? JSON.parse(body) : null;
+    calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: requestBody });
     res.setHeader("content-type", "application/json");
 
     if (req.method === "POST" && req.url === `${BASE}/memories/search`) {
-      const q = JSON.parse(body).query;
+      const q = requestBody.query;
       if (q === "boom") {
         res.statusCode = 500;
         res.end(JSON.stringify({ error_code: "InternalError", error_msg: "backend exploded" }));
       } else {
-        res.end(JSON.stringify({ records: [{ record: { content: "found it", strategy_type: "semantic" }, score: 0.88 }], total: 1 }));
+        res.end(JSON.stringify({
+          records: [{
+            record: {
+              content: "found it",
+              strategy_type: requestBody.strategy_type || "semantic",
+              memory_type: requestBody.memory_type || "memory",
+            },
+            score: 0.88,
+          }],
+          total: 1,
+        }));
       }
       return;
     }
@@ -141,7 +152,7 @@ describe("agentarts-memory MCP server (with credentials)", () => {
     assert.deepEqual(tools.find((t) => t.name === "search_memories").inputSchema.required, ["query"]);
     const props = tools.find((t) => t.name === "search_memories").inputSchema.properties;
     assert.deepEqual(Object.keys(props).sort(), [
-      "end_time", "min_score", "query", "start_time", "strategy_type", "top_k",
+      "end_time", "memory_type", "min_score", "query", "start_time", "strategy_type", "top_k",
     ]);
   });
 
@@ -155,7 +166,13 @@ describe("agentarts-memory MCP server (with credentials)", () => {
     // strict, so this also proves the optional filters are omitted when unset.
     assert.deepEqual(call.body, { query: "hello world", top_k: 5, min_score: 0.7, actor_id: USER, rerank: false });
     // Normalized result: {content, score, type} from records[].record/score.
-    assert.deepEqual(out.results, [{ content: "found it", score: 0.88, type: "semantic" }]);
+    assert.deepEqual(out.results, [{
+      content: "found it",
+      score: 0.88,
+      type: "semantic",
+      strategy_type: "semantic",
+      memory_type: "memory",
+    }]);
     assert.equal(out.total, 1);
     assert.equal(out.query, "hello world");
   });
@@ -225,9 +242,72 @@ describe("agentarts-memory MCP server (project scope configured via env)", () =>
   });
 
   test("AGENTARTS_MEMORY_PROJECT_ID is trimmed and sent as nested scope", async () => {
-    await mcp.callTool("search_memories", { query: "project scoped" });
+    await mcp.callTool("search_memories", { query: "project scoped", strategy_type: "semantic" });
     const call = calls.find((c) => c.body?.query === "project scoped");
     assert.ok(call, "search was called");
+    assert.equal(call.body.strategy_type, "semantic");
+    assert.deepEqual(call.body.scope, { project_id: PROJECT });
+  });
+
+  test("procedural observation search forwards the subtype and preserves it in results", async () => {
+    const out = await mcp.callTool("search_memories", {
+      query: "procedural observation",
+      strategy_type: "procedural",
+      memory_type: "observation",
+    });
+    const call = calls.find((c) => c.body?.query === "procedural observation");
+    assert.ok(call, "search was called");
+    assert.equal(call.body.strategy_type, "procedural");
+    assert.equal(call.body.memory_type, "observation");
+    assert.ok(!("scope" in call.body), "procedural search must not be project scoped");
+    assert.deepEqual(out.results, [{
+      content: "found it",
+      score: 0.88,
+      type: "procedural",
+      strategy_type: "procedural",
+      memory_type: "observation",
+    }]);
+  });
+
+  test("procedural experience search forwards the subtype without project scope", async () => {
+    await mcp.callTool("search_memories", {
+      query: "procedural experience",
+      strategy_type: "procedural",
+      memory_type: "experience",
+    });
+    const call = calls.find((c) => c.body?.query === "procedural experience");
+    assert.ok(call, "search was called");
+    assert.equal(call.body.memory_type, "experience");
+    assert.ok(!("scope" in call.body));
+  });
+
+  test("procedural search without a subtype searches both kinds without project scope", async () => {
+    await mcp.callTool("search_memories", { query: "all procedural", strategy_type: "procedural" });
+    const call = calls.find((c) => c.body?.query === "all procedural");
+    assert.ok(call, "search was called");
+    assert.ok(!("memory_type" in call.body));
+    assert.ok(!("scope" in call.body));
+  });
+
+  test("memory_type is ignored for a non-procedural strategy", async () => {
+    await mcp.callTool("search_memories", {
+      query: "semantic with subtype",
+      strategy_type: "semantic",
+      memory_type: "observation",
+    });
+    const call = calls.find((c) => c.body?.query === "semantic with subtype");
+    assert.ok(call, "search was called");
+    assert.equal(call.body.strategy_type, "semantic");
+    assert.ok(!("memory_type" in call.body));
+    assert.deepEqual(call.body.scope, { project_id: PROJECT });
+  });
+
+  test("memory_type is ignored when strategy_type is omitted", async () => {
+    await mcp.callTool("search_memories", { query: "unrestricted with subtype", memory_type: "experience" });
+    const call = calls.find((c) => c.body?.query === "unrestricted with subtype");
+    assert.ok(call, "search was called");
+    assert.ok(!("strategy_type" in call.body));
+    assert.ok(!("memory_type" in call.body));
     assert.deepEqual(call.body.scope, { project_id: PROJECT });
   });
 
