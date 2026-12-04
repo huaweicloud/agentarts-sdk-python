@@ -394,7 +394,7 @@ add_messages(
 | timestamp | int | 否 | None | 客户端时间戳（毫秒） |
 | idempotency_key | str | 否 | None | 幂等键 |
 | is_force_extract | bool | 否 | False | 是否强制触发记忆抽取 |
-| custom_extract_prompt | str | 否 | None | 本批消息的自定义抽取提示词。最多 5000 个字符，允许空字符串，仅在 `is_force_extract=True` 时发送。 |
+| custom_extract_prompt | str | 否 | None | 本批消息的自定义抽取提示词。最多 5000 个字符，允许空字符串，传入字符串时须设置 `is_force_extract=True`，否则 SDK 抛出状态码为 400 的 `MemoryAPIException`。省略或传 `None` 均表示未提供。 |
 
 **消息类型**：
 

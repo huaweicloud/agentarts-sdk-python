@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
+from agentarts.sdk.service.http_client import MemoryAPIException
+
 
 class StrategyType(Enum):
     """Memory strategy type."""
@@ -475,6 +477,20 @@ class MessageRequest:
         return result
 
 
+def validate_custom_extract_prompt(is_force_extract: bool, custom_extract_prompt: str | None) -> None:
+    if custom_extract_prompt is None:
+        return
+    if not is_force_extract:
+        raise MemoryAPIException(
+            status_code=400,
+            error_code="INVALID_ARGUMENT",
+            error_msg="custom_extract_prompt requires is_force_extract=True",
+        )
+    if not isinstance(custom_extract_prompt, str) or len(custom_extract_prompt) > 5000:
+        msg = "custom_extract_prompt must be a string of at most 5000 characters"
+        raise ValueError(msg)
+
+
 def build_add_messages_payload(
     messages: list[dict[str, Any]], *, timestamp: int | None, idempotency_key: str | None,
     is_force_extract: bool, custom_extract_prompt: str | None,
@@ -485,12 +501,9 @@ def build_add_messages_payload(
         payload["timestamp"] = timestamp
     if idempotency_key is not None:
         payload["idempotency_key"] = idempotency_key
+    validate_custom_extract_prompt(is_force_extract, custom_extract_prompt)
     if custom_extract_prompt is not None:
-        if not isinstance(custom_extract_prompt, str) or len(custom_extract_prompt) > 5000:
-            msg = "custom_extract_prompt must be a string of at most 5000 characters"
-            raise ValueError(msg)
-        if is_force_extract:
-            payload["custom_extract_prompt"] = custom_extract_prompt
+        payload["custom_extract_prompt"] = custom_extract_prompt
     return payload
 
 
