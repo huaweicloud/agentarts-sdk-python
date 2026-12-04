@@ -22,6 +22,7 @@ from .inner.config import (
     TextMessage,
     ToolCallMessage,
     ToolResultMessage,
+    validate_custom_extract_prompt,
 )
 from .inner.dataplane_async import _AsyncDataPlane
 
@@ -160,9 +161,11 @@ class AsyncMemorySession:
             *,
             timestamp: int | None = None,
             idempotency_key: str | None = None,
-            is_force_extract: bool = False
+            is_force_extract: bool = False,
+            custom_extract_prompt: str | None = None
     ) -> MessageBatchResponse:
         """Add messages - identical to sync version."""
+        validate_custom_extract_prompt(is_force_extract, custom_extract_prompt)
         await self._ensure_initialized()
         logger.info(f"Adding {len(messages)} messages to session: {self.session_id}")
 
@@ -181,7 +184,8 @@ class AsyncMemorySession:
             messages=message_requests,
             timestamp=timestamp,
             idempotency_key=idempotency_key,
-            is_force_extract=is_force_extract
+            is_force_extract=is_force_extract,
+            custom_extract_prompt=custom_extract_prompt,
         )
 
     async def list_messages(

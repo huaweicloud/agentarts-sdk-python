@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
+from agentarts.sdk.service.http_client import MemoryAPIException
+
 
 class StrategyType(Enum):
     """Memory strategy type."""
@@ -369,6 +371,7 @@ class ToolCallMessage:
     name: str = ""
     arguments: str = ""
     meta: str | None = None
+    skip_extract: bool | None = None
 
     def __post_init__(self):
         if self.arguments is None:
@@ -389,6 +392,8 @@ class ToolCallMessage:
         }
         if self.meta:
             result["meta"] = self.meta
+        if self.skip_extract is not None:
+            result["skip_extract"] = self.skip_extract
         return result
 
 
@@ -400,6 +405,7 @@ class ToolResultMessage:
     content: str = ""
     asset_ref: AssetRef | None = None
     meta: str | None = None
+    skip_extract: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         tool_result = {
@@ -413,6 +419,8 @@ class ToolResultMessage:
         }
         if self.meta:
             result["meta"] = self.meta
+        if self.skip_extract is not None:
+            result["skip_extract"] = self.skip_extract
         return result
 
 
@@ -436,6 +444,7 @@ class MessageRequest:
     actor_id: str | None = None
     assistant_id: str | None = None
     meta: dict[str, Any] | None = None
+    skip_extract: bool | None = None
 
     def __post_init__(self):
         if not self.parts:
@@ -463,7 +472,39 @@ class MessageRequest:
             result["assistant_id"] = self.assistant_id
         if self.meta is not None:
             result["meta"] = self.meta
+        if self.skip_extract is not None:
+            result["skip_extract"] = self.skip_extract
         return result
+
+
+def validate_custom_extract_prompt(is_force_extract: bool, custom_extract_prompt: str | None) -> None:
+    if custom_extract_prompt is None:
+        return
+    if not is_force_extract:
+        raise MemoryAPIException(
+            status_code=400,
+            error_code="INVALID_ARGUMENT",
+            error_msg="custom_extract_prompt requires is_force_extract=True",
+        )
+    if not isinstance(custom_extract_prompt, str) or len(custom_extract_prompt) > 5000:
+        msg = "custom_extract_prompt must be a string of at most 5000 characters"
+        raise ValueError(msg)
+
+
+def build_add_messages_payload(
+    messages: list[dict[str, Any]], *, timestamp: int | None, idempotency_key: str | None,
+    is_force_extract: bool, custom_extract_prompt: str | None,
+) -> dict[str, Any]:
+    """Serialize the batch options shared by the request model and both data planes."""
+    payload: dict[str, Any] = {"messages": messages, "is_force_extract": is_force_extract}
+    if timestamp is not None:
+        payload["timestamp"] = timestamp
+    if idempotency_key is not None:
+        payload["idempotency_key"] = idempotency_key
+    validate_custom_extract_prompt(is_force_extract, custom_extract_prompt)
+    if custom_extract_prompt is not None:
+        payload["custom_extract_prompt"] = custom_extract_prompt
+    return payload
 
 
 @dataclass
@@ -473,6 +514,7 @@ class AddMessagesRequest:
     timestamp: int | None = None
     idempotency_key: str | None = None
     is_force_extract: bool = False
+    custom_extract_prompt: str | None = None
 
     def __post_init__(self):
         if not self.messages:
@@ -490,15 +532,11 @@ class AddMessagesRequest:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary, compatible with OpenAPI spec."""
-        result = {
-            "messages": [m.to_dict() for m in self.messages],
-            "is_force_extract": self.is_force_extract
-        }
-        if self.timestamp is not None:
-            result["timestamp"] = self.timestamp
-        if self.idempotency_key is not None:
-            result["idempotency_key"] = self.idempotency_key
-        return result
+        return build_add_messages_payload(
+            [message.to_dict() for message in self.messages],
+            timestamp=self.timestamp, idempotency_key=self.idempotency_key,
+            is_force_extract=self.is_force_extract, custom_extract_prompt=self.custom_extract_prompt,
+        )
 
 
 @dataclass
@@ -767,6 +805,7 @@ class MessageInfo:
     meta: dict[str, Any] | None = None
     message_time: int | None = None
     created_at: str | None = None
+    skip_extract: bool | None = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MessageInfo":
@@ -782,7 +821,8 @@ class MessageInfo:
             idempotency_key=data.get("idempotency_key"),
             meta=data.get("meta"),
             message_time=data.get("message_time"),
-            created_at=data.get("created_at")
+            created_at=data.get("created_at"),
+            skip_extract=data.get("skip_extract", False)
         )
 
 
@@ -909,6 +949,7 @@ class TextMessage:
     actor_id: str | None = None
     assistant_id: str | None = None
     meta: str | None = None
+    skip_extract: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to OpenAPI format message request."""
@@ -929,6 +970,8 @@ class TextMessage:
             result["assistant_id"] = self.assistant_id
         if self.meta:
             result["meta"] = self.meta
+        if self.skip_extract is not None:
+            result["skip_extract"] = self.skip_extract
         return result
 
 

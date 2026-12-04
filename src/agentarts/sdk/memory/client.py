@@ -638,7 +638,8 @@ class MemoryClient:
             *,
             timestamp: int | None = None,
             idempotency_key: str | None = None,
-            is_force_extract: bool = False
+            is_force_extract: bool = False,
+            custom_extract_prompt: str | None = None
     ) -> MessageBatchResponse:
         """
         Add messages.
@@ -678,6 +679,8 @@ class MemoryClient:
                 - True: Immediately trigger memory extraction (even if idle time
                     threshold not reached)
                 - False: Trigger according to Space configured idle time threshold (default)
+            custom_extract_prompt: Optional prompt (up to 5000 characters) for forced extraction.
+                Supplying a prompt requires is_force_extract=True (otherwise status 400).
 
         Returns:
             MessageBatchResponse: Batch add result, containing:
@@ -758,7 +761,8 @@ class MemoryClient:
             message_requests,
             timestamp=timestamp,
             idempotency_key=idempotency_key,
-            is_force_extract=is_force_extract
+            is_force_extract=is_force_extract,
+            custom_extract_prompt=custom_extract_prompt,
         )
 
     def list_messages(
