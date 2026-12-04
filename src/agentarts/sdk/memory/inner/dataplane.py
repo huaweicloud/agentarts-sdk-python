@@ -33,6 +33,7 @@ from .config import (
     SessionCreateRequest,
     SessionInfo,
     SessionListResponse,
+    build_add_messages_payload,
 )
 
 logger = logging.getLogger(__name__)
@@ -173,7 +174,8 @@ class _DataPlane:
             messages: list[dict[str, Any]],
             timestamp: int | None = None,
             idempotency_key: str | None = None,
-            is_force_extract: bool = False
+            is_force_extract: bool = False,
+            custom_extract_prompt: str | None = None
     ) -> MessageBatchResponse:
         """
         Add messages.
@@ -185,6 +187,7 @@ class _DataPlane:
             timestamp: Client API call time (milliseconds timestamp, optional)
             idempotency_key: Idempotency key for batch operations (prevents retry duplicates)
             is_force_extract: Whether to force trigger memory extraction
+            custom_extract_prompt: Optional prompt (1-5000 characters) for forced extraction.
 
         Returns:
             MessageBatchResponse: List of successfully added messages
@@ -195,14 +198,10 @@ class _DataPlane:
 
         logger.info(f"Adding {len(messages)} messages to session: {session_id}")
 
-        request_data = {
-            "messages": messages,
-            "is_force_extract": is_force_extract
-        }
-        if timestamp is not None:
-            request_data["timestamp"] = timestamp
-        if idempotency_key is not None:
-            request_data["idempotency_key"] = idempotency_key
+        request_data = build_add_messages_payload(
+            messages, timestamp=timestamp, idempotency_key=idempotency_key,
+            is_force_extract=is_force_extract, custom_extract_prompt=custom_extract_prompt,
+        )
 
         result = self.client.add_messages(space_id, session_id, request_data)
         logger.info(f"Messages added to session: {session_id}")

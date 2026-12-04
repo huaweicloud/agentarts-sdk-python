@@ -254,7 +254,8 @@ class MemorySession:
             *,
             timestamp: int | None = None,
             idempotency_key: str | None = None,
-            is_force_extract: bool = False
+            is_force_extract: bool = False,
+            custom_extract_prompt: str | None = None
     ) -> MessageBatchResponse:
         """
         Add messages to the bound session - supports text messages, tool call messages, and tool result messages
@@ -264,6 +265,7 @@ class MemorySession:
             timestamp: Client API call time (millisecond timestamp, optional)
             idempotency_key: Idempotency key for batch operations (prevents duplicate writes on retry)
             is_force_extract: Whether to force trigger memory extraction, default False
+            custom_extract_prompt: Optional prompt (1-5000 characters) for forced extraction.
 
         Returns:
             MessageBatchResponse: List of successfully added messages
@@ -314,7 +316,8 @@ class MemorySession:
             messages=message_requests,
             timestamp=timestamp,
             idempotency_key=idempotency_key,
-            is_force_extract=is_force_extract
+            is_force_extract=is_force_extract,
+            custom_extract_prompt=custom_extract_prompt,
         )
 
     def list_messages(

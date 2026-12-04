@@ -379,7 +379,8 @@ add_messages(
     messages: List[Union[TextMessage, ToolCallMessage, ToolResultMessage]],
     timestamp: int = None,
     idempotency_key: str = None,
-    is_force_extract: bool = False
+    is_force_extract: bool = False,
+    custom_extract_prompt: str | None = None
 ) -> MessageBatchResponse
 ```
 
@@ -393,6 +394,7 @@ add_messages(
 | timestamp | int | 否 | None | 客户端时间戳（毫秒） |
 | idempotency_key | str | 否 | None | 幂等键 |
 | is_force_extract | bool | 否 | False | 是否强制触发记忆抽取 |
+| custom_extract_prompt | str | 否 | None | 本批消息的自定义抽取提示词。传入时须为 1–5000 个字符，仅在 `is_force_extract=True` 时发送。 |
 
 **消息类型**：
 

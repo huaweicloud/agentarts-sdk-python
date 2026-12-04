@@ -475,6 +475,25 @@ class MessageRequest:
         return result
 
 
+def build_add_messages_payload(
+    messages: list[dict[str, Any]], *, timestamp: int | None, idempotency_key: str | None,
+    is_force_extract: bool, custom_extract_prompt: str | None,
+) -> dict[str, Any]:
+    """Serialize the batch options shared by the request model and both data planes."""
+    payload: dict[str, Any] = {"messages": messages, "is_force_extract": is_force_extract}
+    if timestamp is not None:
+        payload["timestamp"] = timestamp
+    if idempotency_key is not None:
+        payload["idempotency_key"] = idempotency_key
+    if custom_extract_prompt is not None:
+        if not isinstance(custom_extract_prompt, str) or not 1 <= len(custom_extract_prompt) <= 5000:
+            msg = "custom_extract_prompt must be a string of 1 to 5000 characters"
+            raise ValueError(msg)
+        if is_force_extract:
+            payload["custom_extract_prompt"] = custom_extract_prompt
+    return payload
+
+
 @dataclass
 class AddMessagesRequest:
     """Batch add messages request."""
@@ -482,6 +501,7 @@ class AddMessagesRequest:
     timestamp: int | None = None
     idempotency_key: str | None = None
     is_force_extract: bool = False
+    custom_extract_prompt: str | None = None
 
     def __post_init__(self):
         if not self.messages:
@@ -499,15 +519,11 @@ class AddMessagesRequest:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary, compatible with OpenAPI spec."""
-        result = {
-            "messages": [m.to_dict() for m in self.messages],
-            "is_force_extract": self.is_force_extract
-        }
-        if self.timestamp is not None:
-            result["timestamp"] = self.timestamp
-        if self.idempotency_key is not None:
-            result["idempotency_key"] = self.idempotency_key
-        return result
+        return build_add_messages_payload(
+            [message.to_dict() for message in self.messages],
+            timestamp=self.timestamp, idempotency_key=self.idempotency_key,
+            is_force_extract=self.is_force_extract, custom_extract_prompt=self.custom_extract_prompt,
+        )
 
 
 @dataclass

@@ -71,6 +71,8 @@ def response_messages():
 
 def assert_add_payload(request):
     payload = request.call_args.kwargs["data"]
+    assert payload["custom_extract_prompt"] == "Extract user preferences."
+    assert all("custom_extract_prompt" not in message for message in payload["messages"])
     assert "skip_extract" not in payload
     assert payload["messages"][0]["skip_extract"] is True
     assert payload["messages"][1]["skip_extract"] is False
@@ -94,7 +96,10 @@ def test_sync_message_api_round_trip(session_mode):
     try:
         with patch.object(target._data_plane.client, "_make_request") as request:
             request.return_value = {"messages": response_messages()}
-            result = target.add_messages(messages=make_messages(), **scope)
+            result = target.add_messages(
+                messages=make_messages(), is_force_extract=True,
+                custom_extract_prompt="Extract user preferences.", **scope,
+            )
             assert_add_payload(request)
             assert_flags(result.items)
 
@@ -126,7 +131,10 @@ async def test_async_message_api_round_trip(session_mode):
             target._async_data_plane.client, "_make_request", new_callable=AsyncMock
         ) as request:
             request.return_value = {"messages": response_messages()}
-            result = await target.add_messages(messages=make_messages(), **scope)
+            result = await target.add_messages(
+                messages=make_messages(), is_force_extract=True,
+                custom_extract_prompt="Extract user preferences.", **scope,
+            )
             assert_add_payload(request)
             assert_flags(result.items)
 
