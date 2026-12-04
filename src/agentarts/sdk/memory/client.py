@@ -676,7 +676,7 @@ class MemoryClient:
                 - Duplicate requests with same idempotency_key will be ignored
                 - Recommend using UUID or business unique identifier
             is_force_extract: Force trigger memory extraction, optional
-            custom_extract_prompt: Optional prompt (1-5000 characters) for forced extraction.
+            custom_extract_prompt: Optional prompt (up to 5000 characters) for forced extraction.
                 - True: Immediately trigger memory extraction (even if idle time
                     threshold not reached)
                 - False: Trigger according to Space configured idle time threshold (default)

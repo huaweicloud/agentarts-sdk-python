@@ -155,7 +155,7 @@ class _AsyncDataPlane:
             timestamp: Client API call time (milliseconds timestamp, optional)
             idempotency_key: Idempotency key for batch operations (prevents retry duplicates)
             is_force_extract: Whether to force trigger memory extraction
-            custom_extract_prompt: Optional prompt (1-5000 characters) for forced extraction.
+            custom_extract_prompt: Optional prompt (up to 5000 characters) for forced extraction.
 
         Returns:
             MessageBatchResponse: List of successfully added messages

@@ -265,7 +265,7 @@ class MemorySession:
             timestamp: Client API call time (millisecond timestamp, optional)
             idempotency_key: Idempotency key for batch operations (prevents duplicate writes on retry)
             is_force_extract: Whether to force trigger memory extraction, default False
-            custom_extract_prompt: Optional prompt (1-5000 characters) for forced extraction.
+            custom_extract_prompt: Optional prompt (up to 5000 characters) for forced extraction.
 
         Returns:
             MessageBatchResponse: List of successfully added messages

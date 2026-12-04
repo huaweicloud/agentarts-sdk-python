@@ -486,8 +486,8 @@ def build_add_messages_payload(
     if idempotency_key is not None:
         payload["idempotency_key"] = idempotency_key
     if custom_extract_prompt is not None:
-        if not isinstance(custom_extract_prompt, str) or not 1 <= len(custom_extract_prompt) <= 5000:
-            msg = "custom_extract_prompt must be a string of 1 to 5000 characters"
+        if not isinstance(custom_extract_prompt, str) or len(custom_extract_prompt) > 5000:
+            msg = "custom_extract_prompt must be a string of at most 5000 characters"
             raise ValueError(msg)
         if is_force_extract:
             payload["custom_extract_prompt"] = custom_extract_prompt

@@ -14,7 +14,7 @@ def message():
     return MessageRequest(role="user", parts=[part])
 
 
-@pytest.mark.parametrize("prompt", ["偏", "好" * 5000], ids=["one-character", "5000-characters"])
+@pytest.mark.parametrize("prompt", ["", "好" * 5000], ids=["empty", "5000-characters"])
 def test_forced_extraction_preserves_prompt(message, prompt):
     payload = AddMessagesRequest(
         messages=[message], is_force_extract=True, custom_extract_prompt=prompt,
@@ -32,6 +32,7 @@ def test_forced_extraction_preserves_prompt(message, prompt):
 
 @pytest.mark.parametrize("options", [
     {},
+    {"custom_extract_prompt": ""},
     {"custom_extract_prompt": "Remember preferences"},
     {"is_force_extract": True},
     {"is_force_extract": True, "custom_extract_prompt": None},
@@ -42,7 +43,7 @@ def test_prompt_omitted(message, options):
 
 
 @pytest.mark.parametrize("force", [True, False])
-@pytest.mark.parametrize("prompt", ["", "好" * 5001, 42], ids=["empty", "too-long", "non-string"])
+@pytest.mark.parametrize("prompt", ["好" * 5001, 42], ids=["too-long", "non-string"])
 def test_invalid_prompt_rejected(message, force, prompt):
     with pytest.raises(ValueError, match="custom_extract_prompt"):
         AddMessagesRequest(
