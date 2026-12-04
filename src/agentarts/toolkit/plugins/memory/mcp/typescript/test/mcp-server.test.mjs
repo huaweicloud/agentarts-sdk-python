@@ -246,7 +246,8 @@ describe("agentarts-memory MCP server (project scope configured via env)", () =>
     const call = calls.find((c) => c.body?.query === "project scoped");
     assert.ok(call, "search was called");
     assert.equal(call.body.strategy_type, "semantic");
-    assert.deepEqual(call.body.scope, { project_id: PROJECT });
+    assert.deepEqual(call.body.scope, { project_id: PROJECT, actor_id: USER });
+    assert.equal(call.body.scope.actor_id, call.body.actor_id);
   });
 
   test("procedural observation search forwards the subtype and preserves it in results", async () => {
@@ -299,7 +300,7 @@ describe("agentarts-memory MCP server (project scope configured via env)", () =>
     assert.ok(call, "search was called");
     assert.equal(call.body.strategy_type, "semantic");
     assert.ok(!("memory_type" in call.body));
-    assert.deepEqual(call.body.scope, { project_id: PROJECT });
+    assert.deepEqual(call.body.scope, { project_id: PROJECT, actor_id: USER });
   });
 
   test("memory_type is ignored when strategy_type is omitted", async () => {
@@ -308,7 +309,7 @@ describe("agentarts-memory MCP server (project scope configured via env)", () =>
     assert.ok(call, "search was called");
     assert.ok(!("strategy_type" in call.body));
     assert.ok(!("memory_type" in call.body));
-    assert.deepEqual(call.body.scope, { project_id: PROJECT });
+    assert.deepEqual(call.body.scope, { project_id: PROJECT, actor_id: USER });
   });
 
   test("user_preference search omits the configured project scope", async () => {
@@ -346,7 +347,7 @@ describe("agentarts-memory MCP server (all projects configured via env)", () => 
     const call = calls.find((c) => c.body?.query === "all projects");
     assert.ok(call, "search was called");
     assert.equal(call.body.strategy_type, "semantic");
-    assert.deepEqual(call.body.scope, { project_id: "*" });
+    assert.deepEqual(call.body.scope, { project_id: "*", actor_id: USER });
   });
 });
 

@@ -18,9 +18,10 @@ AgentArts Memory（华为云）的 MCP 服务器，TypeScript 实现，**运行�
 `user_id` 不作为工具参数（模型不应控制身份），由服务端从环境变量解析（见下表）。
 `rerank`（搜索结果重排序）同样不暴露给模型：后端默认开启，本服务**默认关闭**，
 运维通过 `AGENTARTS_MEMORY_RERANK` 开启。
-`scope.project_id` 不作为工具参数，项目范围完全由服务端环境变量控制：配置 `AGENTARTS_MEMORY_PROJECT_ID`
+`scope` 不作为工具参数，项目范围完全由服务端环境变量控制：配置 `AGENTARTS_MEMORY_PROJECT_ID`
 为项目 ID 时搜索该项目，设置为 `"*"` 时搜索所有项目，未配置时省略 `scope`。`strategy_type=user_preference`
 或 `procedural` 时始终省略 `scope`，避免项目范围过滤影响用户偏好和编程记忆召回；其他搜索仍使用配置的项目范围。
+携带 `scope` 时，其中包含 `project_id` 和 `actor_id`；`actor_id` 与请求体顶层字段使用同一个服务端解析结果。
 
 ### 编程记忆：procedural 与 memory_type
 
@@ -155,7 +156,7 @@ npm test
 
 | 操作 | 接口 | 请求体 |
 | --- | --- | --- |
-| 语义检索 | `POST /v1/core/spaces/{space_id}/memories/search` | `{query, strategy_type?, memory_type?, scope?: {project_id}, top_k, min_score, actor_id, start_time?, end_time?, rerank}`（可选字段未设时省略；`scope` 由 `AGENTARTS_MEMORY_PROJECT_ID` 控制（`user_preference` / `procedural` 搜索时省略），`rerank` 由 `AGENTARTS_MEMORY_RERANK` 控制且非工具参数）→ `{records: [{record, score}]}` |
+| 语义检索 | `POST /v1/core/spaces/{space_id}/memories/search` | `{query, strategy_type?, memory_type?, scope?: {project_id, actor_id}, top_k, min_score, actor_id, start_time?, end_time?, rerank}`（可选字段未设时省略；`scope` 由 `AGENTARTS_MEMORY_PROJECT_ID` 和服务端解析的 `actor_id` 组成（`user_preference` / `procedural` 搜索时省略；嵌套与顶层 `actor_id` 始终一致），`rerank` 由 `AGENTARTS_MEMORY_RERANK` 控制且非工具参数）→ `{records: [{record, score}]}` |
 
 错误处理：接口失败时工具返回 `{"error": "...", "results": [], "total": 0}` 而非抛协议错误，
 模型可以看到错误文本。

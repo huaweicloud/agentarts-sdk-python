@@ -141,11 +141,12 @@ server.registerTool(
   async ({ query, strategy_type, memory_type, top_k, min_score, start_time, end_time }) => {
     try {
       const projectId = getProjectId();
+      const userId = resolveUserId();
       const isProjectScoped = strategy_type !== "user_preference" && strategy_type !== "procedural";
-      const scope = isProjectScoped && projectId ? { project_id: projectId } : undefined;
+      const scope = isProjectScoped && projectId ? { project_id: projectId, actor_id: userId } : undefined;
       const results = await getClient().searchMemories({
         query,
-        userId: resolveUserId(),
+        userId,
         rerank: resolveRerank(),
         strategy_type,
         memory_type,

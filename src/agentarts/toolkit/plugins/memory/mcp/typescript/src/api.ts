@@ -21,6 +21,7 @@ export class MemoryApiError extends Error {
 
 export interface SearchScope {
   project_id: string;
+  actor_id: string;
 }
 
 export interface SearchRequestBody {
