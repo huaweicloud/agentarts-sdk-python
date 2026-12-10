@@ -1,1328 +1,1115 @@
-"""
-Unit tests for Model Provider CLI commands
+"""Model provider CLI commands after migrating the management plane to the raw
+control-plane channel.
+
+The generated client is faked, so no network access occurs. Assertions cover the
+exact user-facing text (success lines, ``Total ...`` counts, JSON body including
+key order, service-error and transport-error wording) and the exit behaviour,
+which must stay identical to the pre-migration CLI. The legacy high-level
+``CustomModelProviderClient`` is not involved here and is left untouched.
 """
 
 import importlib
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 import pytest
+from huaweicloudsdkagentarts.v1 import (
+    BatchDisassociateModelProxiesResponse,
+    CreateCustomModelProviderModelResponse,
+    CreateCustomModelProviderModelResponseBody,
+    CreateCustomModelProviderResponse,
+    CreateCustomModelProviderResponseBody,
+    CreateModelProxyResponse,
+    DeleteCustomModelProviderModelResponse,
+    DeleteCustomModelProviderResponse,
+    ListCustomModelProviderModelsResponse,
+    ListCustomModelProvidersResponse,
+    ListModelManagementQuotasResponse,
+    ModelManagementQuota,
+    ShowCustomModelProviderModelResponse,
+    ShowCustomModelProviderResponse,
+    UpdateCustomModelProviderModelResponse,
+    UpdateCustomModelProviderResponse,
+    UpdateModelProxyResponse,
+)
+from huaweicloudsdkcore.exceptions.exceptions import (
+    ConnectionException,
+    SdkError,
+    ServiceResponseException,
+)
+from typer.testing import CliRunner
 
-model_provider_module = importlib.import_module("agentarts.toolkit.cli.custom_model_provider.custom_model_provider")
+model_provider_module = importlib.import_module(
+    "agentarts.toolkit.cli.custom_model_provider.custom_model_provider"
+)
 
-from agentarts.toolkit.cli.custom_model_provider.custom_model_provider import (
-    _format_output,
-    _parse_json,
-    _split_csv,
-    _validate_pagination,
+MP = "mp-1"
+MODEL = "md-1"
+PROXY = "proxy-gw-1"
+NOT_FOUND = ServiceResponseException(
+    404, SdkError(error_code="AgentArts.02000100", error_msg="Resource not found.")
+)
+BAD_REQUEST = ServiceResponseException(
+    400, SdkError(error_code="AgentArts.02000001", error_msg="Bad request")
+)
+TRANSPORT = ConnectionException("HTTPSConnection(host='127.0.0.1', port=9): refused")
+CREDENTIAL_CONFIG = '{"provider_configuration": {}}'
+
+
+class FakeApi:
+    """Records generated-client calls; returns canned responses or raises."""
+
+    def __init__(self, responses=None, error=None):
+        self.calls = []
+        self._responses = responses or {}
+        self._error = error
+
+    def __getattr__(self, name):
+        def _call(request):
+            self.calls.append((name, request))
+            if self._error is not None:
+                raise self._error
+            return self._responses.get(name)
+        return _call
+
+    def request_for(self, name):
+        return next(req for meth, req in self.calls if meth == name)
+
+
+class FakeIAM:
+    def __init__(self, error=None):
+        self.calls = []
+        self._error = error
+
+    def create_agency_with_policy(self, **kwargs):
+        self.calls.append(kwargs)
+        if self._error is not None:
+            raise self._error
+
+
+@pytest.fixture
+def harness(monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        model_provider_module, "echo_success", lambda m: messages.append(("success", m))
+    )
+    monkeypatch.setattr(
+        model_provider_module, "echo_error", lambda m: messages.append(("error", m))
+    )
+    monkeypatch.setattr(
+        model_provider_module, "echo_warning", lambda m: messages.append(("warning", m))
+    )
+
+    iam = FakeIAM()
+    monkeypatch.setattr("agentarts.sdk.service.iam_client.IAMClient", lambda **k: iam)
+
+    ssl_args = []
+
+    def install(api):
+        def factory(verify_ssl=True):
+            ssl_args.append(verify_ssl)
+            return api
+        monkeypatch.setattr(model_provider_module, "_get_model_provider_api", factory)
+        return api
+
+    return SimpleNamespace(
+        messages=messages, install=install, runner=CliRunner(), iam=iam, ssl_args=ssl_args
+    )
+
+
+def run(harness, args, stdin=None):
+    result = harness.runner.invoke(model_provider_module.custom_model_provider, args, input=stdin)
+    assert result.exit_code == 0, result.output
+    return result
+
+
+def texts(harness, kind):
+    return [m for k, m in harness.messages if k == kind]
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def test_parse_json_valid():
+    assert model_provider_module._parse_json('{"key": "value"}') == {"key": "value"}
+
+
+def test_parse_json_invalid():
+    with pytest.raises(ValueError, match="Invalid JSON format"):
+        model_provider_module._parse_json('{"key": "value"')
+
+
+def test_parse_json_empty():
+    assert model_provider_module._parse_json("") is None
+
+
+def test_parse_json_none():
+    assert model_provider_module._parse_json(None) is None
+
+
+def test_format_output_json():
+    assert model_provider_module._format_output({"key": "value"}) == '{\n  "key": "value"\n}'
+
+
+def test_format_output_non_json():
+    class NonSerializable:
+        def __str__(self):
+            return "NonSerializable object"
+
+    assert model_provider_module._format_output(NonSerializable()) == "NonSerializable object"
+
+
+def test_format_output_keeps_key_order_indent_and_unicode():
+    data = {"z": 1, "a": "接入华为云", "nested": {"b": 2, "a": 1}}
+    assert model_provider_module._format_output(data) == (
+        '{\n  "z": 1,\n  "a": "接入华为云",\n  "nested": {\n    "b": 2,\n    "a": 1\n  }\n}'
+    )
+
+
+def test_validate_pagination_defaults():
+    assert model_provider_module._validate_pagination(None, None) == (50, 0)
+
+
+def test_validate_pagination_invalid_offset():
+    with pytest.raises(ValueError, match="Offset must be greater than or equal to 0"):
+        model_provider_module._validate_pagination(None, -1)
+    with pytest.raises(ValueError, match="Offset must be less than or equal to 100000"):
+        model_provider_module._validate_pagination(None, 100001)
+
+
+def test_validate_pagination_invalid_limit():
+    with pytest.raises(ValueError, match="Limit must be greater than 0"):
+        model_provider_module._validate_pagination(0, 0)
+    with pytest.raises(ValueError, match="Limit must be less than or equal to 100"):
+        model_provider_module._validate_pagination(101, 0)
+
+
+def test_split_csv():
+    assert model_provider_module._split_csv("a,b,c") == ["a", "b", "c"]
+    assert model_provider_module._split_csv("a") == ["a"]
+    assert model_provider_module._split_csv("") is None
+    assert model_provider_module._split_csv(None) is None
+
+
+def test_handle_error_with_error_fields(harness):
+    result = SimpleNamespace(data={"error_code": "400", "error_msg": "Bad request"}, error=None)
+    model_provider_module._handle_error("test operation", result)
+    assert harness.messages == [("error", "Error test operation (Code: 400): Bad request")]
+
+
+def test_handle_error_without_error_fields(harness):
+    result = SimpleNamespace(data={"message": "Unknown error"}, error="Connection failed")
+    model_provider_module._handle_error("test operation", result)
+    assert harness.messages == [
+        ("error", 'Error test operation: {\n  "message": "Unknown error"\n}')
+    ]
+
+
+def test_handle_error_falls_back_to_error_text(harness):
+    result = SimpleNamespace(data=None, error="Request error: boom")
+    model_provider_module._handle_error("listing quotas", result)
+    assert harness.messages == [("error", "Error listing quotas: Request error: boom")]
+
+
+def test_get_model_provider_api_returns_generated_sync_client(monkeypatch):
+    api = object()
+    seen = {}
+
+    class FakeControl:
+        def __init__(self, *a, **k):
+            seen.update(k)
+            self.sync_client = api
+
+    monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient", FakeControl)
+    assert model_provider_module._get_model_provider_api(verify_ssl=True) is api
+    assert seen == {"verify_ssl": True}
+
+
+def test_get_model_provider_api_skip_ssl(monkeypatch):
+    api = object()
+    seen = {}
+
+    class FakeControl:
+        def __init__(self, *a, **k):
+            seen.update(k)
+            self.sync_client = api
+
+    monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient", FakeControl)
+    assert model_provider_module._get_model_provider_api(verify_ssl=False) is api
+    assert seen == {"verify_ssl": False}
+
+
+def test_call_success_serializes_generated_response():
+    response = ShowCustomModelProviderResponse(name="p", id=MP)
+    result = model_provider_module._call(lambda: response)
+    assert result.success is True
+    assert result.status_code == 200
+    assert result.data == {"name": "p", "id": MP}
+
+
+def test_call_none_response():
+    result = model_provider_module._call(lambda: None)
+    assert result.success is True
+    assert result.data is None
+
+
+def test_call_service_error_maps_code_and_msg():
+    def boom():
+        raise NOT_FOUND
+
+    result = model_provider_module._call(boom)
+    assert result.success is False
+    assert result.status_code == 404
+    assert result.data == {"error_code": "AgentArts.02000100", "error_msg": "Resource not found."}
+    assert result.error == "Resource not found."
+
+
+def test_call_transport_error_keeps_request_error_wording():
+    def boom():
+        raise TRANSPORT
+
+    result = model_provider_module._call(boom)
+    assert result.success is False
+    assert result.status_code == 0
+    assert result.data is None
+    assert result.error == f"Request error: {TRANSPORT}"
+
+
+# --------------------------------------------------------------------------- #
+# Model provider commands
+# --------------------------------------------------------------------------- #
+
+PROVIDER_JSON = '{\n  "name": "p",\n  "base_url": "https://x/v1",\n  "id": "mp-1"\n}'
+PROVIDER_LIST_JSON = '[\n  {\n    "name": "p",\n    "id": "mp-1"\n  }\n]'
+PROVIDER_FIELDS = (
+    "At least one parameter must be provided for update. Available fields: "
+    "name, base_url, credential_configuration, network_configuration, description, tags"
+)
+CREATE_PROVIDER_ARGS = ["create-provider", "p", "https://x/v1", "--credential-configuration", CREDENTIAL_CONFIG]
+
+
+def _provider_response(cls):
+    return cls(name="p", base_url="https://x/v1", id=MP)
+
+
+def test_create_provider_success(harness):
+    api = harness.install(FakeApi({
+        "create_custom_model_provider": _provider_response(CreateCustomModelProviderResponse)
+    }))
+    run(harness, CREATE_PROVIDER_ARGS)
+    assert harness.messages == [
+        ("success", "Model provider created successfully:"), ("success", PROVIDER_JSON),
+    ]
+    request = api.request_for("create_custom_model_provider")
+    assert request.body.name == "p"
+    assert request.body.base_url == "https://x/v1"
+    assert request.body.credential_configuration == {"provider_configuration": {}}
+
+
+def test_create_provider_default_network_configuration(harness):
+    api = harness.install(FakeApi({
+        "create_custom_model_provider": _provider_response(CreateCustomModelProviderResponse)
+    }))
+    run(harness, CREATE_PROVIDER_ARGS)
+    assert api.request_for("create_custom_model_provider").body.network_configuration == {
+        "network_mode": "public"
+    }
+
+
+def test_create_provider_keeps_unknown_nested_user_keys(harness):
+    api = harness.install(FakeApi({
+        "create_custom_model_provider": _provider_response(CreateCustomModelProviderResponse)
+    }))
+    run(harness, [
+        "create-provider", "p", "https://x/v1",
+        "--credential-configuration", '{"provider_configuration": {"user_extra": 7}}',
+        "--network-configuration", '{"network_mode": "private", "user_extra": true}',
+    ])
+    body = api.request_for("create_custom_model_provider").body
+    assert body.credential_configuration == {"provider_configuration": {"user_extra": 7}}
+    assert body.network_configuration == {"network_mode": "private", "user_extra": True}
+
+
+def test_create_provider_invalid_json(harness):
+    harness.install(FakeApi())
+    run(harness, ["create-provider", "p", "https://x/v1", "--credential-configuration", "{bad"])
+    assert harness.messages == [("error", "Invalid JSON format")]
+
+
+def test_create_provider_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, CREATE_PROVIDER_ARGS)
+    assert harness.messages == [
+        ("error", "Error creating model provider (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_create_provider_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, CREATE_PROVIDER_ARGS)
+    assert harness.messages == [
+        ("error", f"Error creating model provider: Request error: {TRANSPORT}")
+    ]
+
+
+def test_create_provider_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, CREATE_PROVIDER_ARGS)
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_update_provider_success(harness):
+    api = harness.install(FakeApi({
+        "update_custom_model_provider": _provider_response(UpdateCustomModelProviderResponse)
+    }))
+    run(harness, ["update-provider", MP, "--description", "Updated description"])
+    assert harness.messages == [
+        ("success", "Model provider updated successfully:"), ("success", PROVIDER_JSON),
+    ]
+    request = api.request_for("update_custom_model_provider")
+    assert request.custom_model_provider_id == MP
+    assert request.body.description == "Updated description"
+
+
+def test_update_provider_no_params(harness):
+    api = harness.install(FakeApi())
+    run(harness, ["update-provider", MP])
+    assert harness.messages == [("error", PROVIDER_FIELDS)]
+    assert api.calls == []
+
+
+def test_update_provider_invalid_json(harness):
+    harness.install(FakeApi())
+    run(harness, ["update-provider", MP, "--tags", "{bad"])
+    assert harness.messages == [("error", "Invalid JSON format")]
+
+
+def test_update_provider_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["update-provider", MP, "--description", "Updated"])
+    assert harness.messages == [
+        ("error", "Error updating model provider (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_update_provider_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["update-provider", MP, "--description", "Updated"])
+    assert harness.messages == [
+        ("error", f"Error updating model provider: Request error: {TRANSPORT}")
+    ]
+
+
+def test_update_provider_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["update-provider", MP, "--description", "Updated"])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_delete_provider_cancelled(harness):
+    api = harness.install(FakeApi({"delete_custom_model_provider": DeleteCustomModelProviderResponse()}))
+    run(harness, ["delete-provider", MP], stdin="n\n")
+    assert harness.messages == [
+        ("warning", f"Are you sure you want to delete model provider {MP}? This action cannot be undone."),
+        ("success", "Deletion cancelled"),
+    ]
+    assert api.calls == []
+
+
+def test_delete_provider_confirmed(harness):
+    api = harness.install(FakeApi({"delete_custom_model_provider": DeleteCustomModelProviderResponse()}))
+    run(harness, ["delete-provider", MP], stdin="y\n")
+    assert texts(harness, "success") == ["Model provider deleted successfully"]
+    assert api.request_for("delete_custom_model_provider").custom_model_provider_id == MP
+
+
+def test_delete_provider_not_found(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["delete-provider", MP], stdin="y\n")
+    assert texts(harness, "error") == [
+        "Error deleting model provider (Code: AgentArts.02000100): Resource not found."
+    ]
+
+
+def test_delete_provider_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["delete-provider", MP], stdin="y\n")
+    assert texts(harness, "error") == [
+        f"Error deleting model provider: Request error: {TRANSPORT}"
+    ]
+
+
+def test_delete_provider_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["delete-provider", MP], stdin="y\n")
+    assert texts(harness, "error") == ["Unexpected error: boom"]
+
+
+def test_get_provider_success(harness):
+    api = harness.install(FakeApi({
+        "show_custom_model_provider": _provider_response(ShowCustomModelProviderResponse)
+    }))
+    run(harness, ["get-provider", MP])
+    assert harness.messages == [
+        ("success", "Model provider details:"), ("success", PROVIDER_JSON),
+    ]
+    assert api.request_for("show_custom_model_provider").custom_model_provider_id == MP
+
+
+def test_get_provider_not_found(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["get-provider", MP])
+    assert harness.messages == [
+        ("error", "Error getting model provider (Code: AgentArts.02000100): Resource not found.")
+    ]
+
+
+def test_get_provider_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["get-provider", MP])
+    assert harness.messages == [
+        ("error", f"Error getting model provider: Request error: {TRANSPORT}")
+    ]
+
+
+def test_get_provider_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["get-provider", MP])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_list_providers_success(harness):
+    api = harness.install(FakeApi({
+        "list_custom_model_providers": ListCustomModelProvidersResponse(
+            total=1, model_providers=[CreateCustomModelProviderResponseBody(name="p", id=MP)]
+        )
+    }))
+    run(harness, ["list-providers"])
+    assert harness.messages == [
+        ("success", "Total model providers: 1"),
+        ("success", "Model providers:"),
+        ("success", PROVIDER_LIST_JSON),
+    ]
+    assert api.calls[0][0] == "list_custom_model_providers"
+
+
+def test_list_providers_empty(harness):
+    harness.install(FakeApi({
+        "list_custom_model_providers": ListCustomModelProvidersResponse(total=0, model_providers=[])
+    }))
+    run(harness, ["list-providers"])
+    assert harness.messages == [
+        ("success", "Total model providers: 0"), ("success", "Model providers:"), ("success", "[]"),
+    ]
+
+
+def test_list_providers_with_filters(harness):
+    api = harness.install(FakeApi({
+        "list_custom_model_providers": ListCustomModelProvidersResponse(
+            total=1, model_providers=[CreateCustomModelProviderResponseBody(name="p", id=MP)]
+        )
+    }))
+    run(harness, [
+        "list-providers", "--name", "test", "--model-provider-id", MP,
+        "--limit", "10", "--offset", "0", "--tag-key-exists", "key1,key2",
+        "--tag-key-matches", "k", "--tag-value-matches", "v", "--tag-match-policy", "ANY",
+    ])
+    request = api.request_for("list_custom_model_providers")
+    assert request.name == "test"
+    # the legacy query parameter was ``id``, not ``model_provider_id``
+    assert request.id == MP
+    assert request.limit == 10
+    assert request.offset == 0
+    assert request.tag_key_exists == ["key1", "key2"]
+    assert request.tag_key_matches == ["k"]
+    assert request.tag_value_matches == ["v"]
+    assert request.tag_match_policy == "ANY"
+
+
+def test_list_providers_pagination_defaults(harness):
+    api = harness.install(FakeApi({"list_custom_model_providers": ListCustomModelProvidersResponse()}))
+    run(harness, ["list-providers"])
+    request = api.request_for("list_custom_model_providers")
+    assert request.limit == 50
+    assert request.offset == 0
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--offset", "-1"], "Offset must be greater than or equal to 0"),
+        (["--offset", "100001"], "Offset must be less than or equal to 100000"),
+        (["--limit", "0"], "Limit must be greater than 0"),
+        (["--limit", "101"], "Limit must be less than or equal to 100"),
+    ],
+)
+def test_list_providers_validation_has_no_unexpected_prefix(harness, args, message):
+    api = harness.install(FakeApi())
+    run(harness, ["list-providers", *args])
+    assert harness.messages == [("error", message)]
+    assert api.calls == []
+
+
+def test_list_providers_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["list-providers"])
+    assert harness.messages == [
+        ("error", "Error listing model providers (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_list_providers_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["list-providers"])
+    assert harness.messages == [
+        ("error", f"Error listing model providers: Request error: {TRANSPORT}")
+    ]
+
+
+def test_list_providers_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["list-providers"])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_list_providers_skip_ssl_verification(harness):
+    harness.install(FakeApi({"list_custom_model_providers": ListCustomModelProvidersResponse()}))
+    run(harness, ["list-providers", "--skip-ssl-verification"])
+    assert harness.ssl_args == [False]
+
+
+# --------------------------------------------------------------------------- #
+# Model service commands
+# --------------------------------------------------------------------------- #
+
+MODEL_JSON = (
+    '{\n  "model": "m",\n  "model_service_name": "ms",\n  "type": [\n    "completions"\n  ],'
+    '\n  "protocol": "openai",\n  "id": "md-1"\n}'
+)
+MODEL_LIST_JSON = '[\n  {\n    "model": "m",\n    "id": "md-1"\n  }\n]'
+MODEL_FIELDS = (
+    "At least one parameter must be provided for update. Available fields: "
+    "model, model_service_name, type_, protocol, description"
+)
+CREATE_MODEL_ARGS = [
+    "create-model", MP, "--model", "m", "--model-service-name", "ms",
+    "--type", "completions,embeddings", "--protocol", "openai", "--description", "Test model",
+]
+
+
+def _model_response(cls):
+    return cls(
+        model="m", model_service_name="ms", type=["completions"], protocol="openai", id=MODEL
+    )
+
+
+def test_create_model_success(harness):
+    api = harness.install(FakeApi({
+        "create_custom_model_provider_model": _model_response(CreateCustomModelProviderModelResponse)
+    }))
+    run(harness, CREATE_MODEL_ARGS)
+    assert harness.messages == [("success", "Model created successfully:"), ("success", MODEL_JSON)]
+    request = api.request_for("create_custom_model_provider_model")
+    assert request.custom_model_provider_id == MP
+    assert request.body.model == "m"
+    assert request.body.model_service_name == "ms"
+    assert request.body.type == ["completions", "embeddings"]
+    assert request.body.protocol == "openai"
+    assert request.body.description == "Test model"
+
+
+def test_create_model_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["create-model", MP, "--model", "m"])
+    assert harness.messages == [
+        ("error", "Error creating model (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_create_model_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["create-model", MP, "--model", "m"])
+    assert harness.messages == [("error", f"Error creating model: Request error: {TRANSPORT}")]
+
+
+def test_create_model_value_error(harness):
+    harness.install(FakeApi(error=ValueError("bad parameter")))
+    run(harness, ["create-model", MP, "--model", "m"])
+    assert harness.messages == [("error", "bad parameter")]
+
+
+def test_create_model_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["create-model", MP, "--model", "m"])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_update_model_success(harness):
+    api = harness.install(FakeApi({
+        "update_custom_model_provider_model": _model_response(UpdateCustomModelProviderModelResponse)
+    }))
+    run(harness, [
+        "update-model", MP, MODEL, "--description", "Updated description",
+        "--type", "completions,embeddings",
+    ])
+    assert harness.messages == [("success", "Model updated successfully:"), ("success", MODEL_JSON)]
+    request = api.request_for("update_custom_model_provider_model")
+    assert (request.custom_model_provider_id, request.model_id) == (MP, MODEL)
+    assert request.body.description == "Updated description"
+    assert request.body.type == ["completions", "embeddings"]
+
+
+def test_update_model_no_params(harness):
+    api = harness.install(FakeApi())
+    run(harness, ["update-model", MP, MODEL])
+    assert harness.messages == [("error", MODEL_FIELDS)]
+    assert api.calls == []
+
+
+def test_update_model_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["update-model", MP, MODEL, "--description", "Updated description"])
+    assert harness.messages == [
+        ("error", "Error updating model (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_update_model_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["update-model", MP, MODEL, "--description", "d"])
+    assert harness.messages == [("error", f"Error updating model: Request error: {TRANSPORT}")]
+
+
+def test_update_model_value_error(harness):
+    harness.install(FakeApi(error=ValueError("bad parameter")))
+    run(harness, ["update-model", MP, MODEL, "--description", "Updated description"])
+    assert harness.messages == [("error", "bad parameter")]
+
+
+def test_update_model_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["update-model", MP, MODEL, "--description", "Updated description"])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_delete_model_cancelled(harness):
+    api = harness.install(FakeApi({
+        "delete_custom_model_provider_model": DeleteCustomModelProviderModelResponse()
+    }))
+    run(harness, ["delete-model", MP, MODEL], stdin="n\n")
+    assert harness.messages == [
+        ("warning", f"Are you sure you want to delete model {MODEL} from model provider {MP}? This action cannot be undone."),
+        ("success", "Deletion cancelled"),
+    ]
+    assert api.calls == []
+
+
+def test_delete_model_confirmed(harness):
+    api = harness.install(FakeApi({
+        "delete_custom_model_provider_model": DeleteCustomModelProviderModelResponse()
+    }))
+    run(harness, ["delete-model", MP, MODEL], stdin="y\n")
+    assert texts(harness, "success") == ["Model deleted successfully"]
+    request = api.request_for("delete_custom_model_provider_model")
+    assert (request.custom_model_provider_id, request.model_id) == (MP, MODEL)
+
+
+def test_delete_model_not_found(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["delete-model", MP, MODEL], stdin="y\n")
+    assert texts(harness, "error") == [
+        "Error deleting model (Code: AgentArts.02000100): Resource not found."
+    ]
+
+
+def test_delete_model_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["delete-model", MP, MODEL], stdin="y\n")
+    assert texts(harness, "error") == ["Unexpected error: boom"]
+
+
+def test_get_model_success(harness):
+    api = harness.install(FakeApi({
+        "show_custom_model_provider_model": _model_response(ShowCustomModelProviderModelResponse)
+    }))
+    run(harness, ["get-model", MP, MODEL, "--skip-ssl-verification"])
+    assert harness.messages == [("success", "Model details:"), ("success", MODEL_JSON)]
+    request = api.request_for("show_custom_model_provider_model")
+    assert (request.custom_model_provider_id, request.model_id) == (MP, MODEL)
+    assert harness.ssl_args == [False]
+
+
+def test_get_model_not_found(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["get-model", MP, MODEL])
+    assert harness.messages == [
+        ("error", "Error getting model (Code: AgentArts.02000100): Resource not found.")
+    ]
+
+
+def test_get_model_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["get-model", MP, MODEL])
+    assert harness.messages == [("error", f"Error getting model: Request error: {TRANSPORT}")]
+
+
+def test_get_model_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["get-model", MP, MODEL])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_list_models_success(harness):
+    api = harness.install(FakeApi({
+        "list_custom_model_provider_models": ListCustomModelProviderModelsResponse(
+            total=1, models=[CreateCustomModelProviderModelResponseBody(model="m", id=MODEL)]
+        )
+    }))
+    run(harness, ["list-models", MP])
+    assert harness.messages == [
+        ("success", "Total models: 1"), ("success", "Models:"), ("success", MODEL_LIST_JSON),
+    ]
+    request = api.request_for("list_custom_model_provider_models")
+    assert request.custom_model_provider_id == MP
+    assert request.limit == 50
+    assert request.offset == 0
+
+
+def test_list_models_empty(harness):
+    harness.install(FakeApi({
+        "list_custom_model_provider_models": ListCustomModelProviderModelsResponse(total=0, models=[])
+    }))
+    run(harness, ["list-models", MP])
+    assert harness.messages == [
+        ("success", "Total models: 0"), ("success", "Models:"), ("success", "[]"),
+    ]
+
+
+def test_list_models_filters_use_id_query_field(harness):
+    api = harness.install(FakeApi({
+        "list_custom_model_provider_models": ListCustomModelProviderModelsResponse()
+    }))
+    run(harness, ["list-models", MP, "--model-service-name", "ms", "--model-id", MODEL,
+                  "--limit", "10", "--offset", "5"])
+    request = api.request_for("list_custom_model_provider_models")
+    assert request.model_service_name == "ms"
+    # the legacy query parameter was ``id``, not ``model_id``
+    assert request.id == MODEL
+    assert request.limit == 10
+    assert request.offset == 5
+
+
+def test_list_models_invalid_offset(harness):
+    api = harness.install(FakeApi())
+    run(harness, ["list-models", MP, "--offset", "-1"])
+    assert harness.messages == [("error", "Offset must be greater than or equal to 0")]
+    assert api.calls == []
+
+
+def test_list_models_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["list-models", MP])
+    assert harness.messages == [
+        ("error", "Error listing models (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_list_models_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["list-models", MP])
+    assert harness.messages == [("error", f"Error listing models: Request error: {TRANSPORT}")]
+
+
+def test_list_models_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["list-models", MP])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+# --------------------------------------------------------------------------- #
+# Model proxy commands
+# --------------------------------------------------------------------------- #
+
+PROXY_JSON = '{\n  "gateway_id": "proxy-gw-1",\n  "name": "proxy"\n}'
+PROXY_UPDATE_JSON = '{\n  "gateway_id": "proxy-gw-1"\n}'
+DISASSOCIATE_JSON = '{\n  "success_details": [],\n  "failed_details": []\n}'
+UNBINDINGS = '[{"custom_model_provider_id": "mp-1", "gateway_id": "proxy-gw-1"}]'
+CREATE_PROXY_ARGS = ["create-proxy", "--custom-model-provider-id", MP, "--agency-name", "TestAgency"]
+
+
+def test_create_proxy_success(harness):
+    api = harness.install(FakeApi({
+        "create_model_proxy": CreateModelProxyResponse(gateway_id=PROXY, name="proxy")
+    }))
+    run(harness, [
+        "create-proxy", "--custom-model-provider-id", MP, "--name", "proxy",
+        "--description", "Test proxy", "--inbound-authorizer-type", "iam",
+        "--agency-name", "TestAgency",
+    ])
+    assert harness.messages == [
+        ("success", "Model proxy created successfully:"), ("success", PROXY_JSON),
+    ]
+    body = api.request_for("create_model_proxy").body
+    assert body.custom_model_provider_id == MP
+    assert body.name == "proxy"
+    assert body.description == "Test proxy"
+    assert body.inbound_authorizer_type == "iam"
+    assert body.agency_name == "TestAgency"
+    assert harness.iam.calls == []
+
+
+def test_create_proxy_defaults_and_agency_bootstrap(harness):
+    api = harness.install(FakeApi({
+        "create_model_proxy": CreateModelProxyResponse(gateway_id=PROXY, name="proxy")
+    }))
+    run(harness, ["create-proxy", "--custom-model-provider-id", MP])
+    body = api.request_for("create_model_proxy").body
+    assert body.name.startswith("model-proxy-")
+    assert body.agency_name == "AgentArtsCoreGateway"
+    assert body.inbound_authorizer_type == "iam"
+    assert harness.iam.calls[0]["agency_name"] == "AgentArtsCoreGateway"
+    assert harness.iam.calls[0]["policy_name"] == "AgentArtsCoreGatewayIdentityAgencyPolicy"
+
+
+def test_create_proxy_agency_conflict_is_tolerated(harness, monkeypatch):
+    harness.install(FakeApi({"create_model_proxy": CreateModelProxyResponse(gateway_id=PROXY)}))
+    monkeypatch.setattr(
+        "agentarts.sdk.service.iam_client.IAMClient",
+        lambda **k: FakeIAM(RuntimeError("409 Conflict")),
+    )
+    run(harness, ["create-proxy", "--custom-model-provider-id", MP])
+    assert texts(harness, "success")[0] == "Model proxy created successfully:"
+
+
+def test_create_proxy_agency_failure_message(harness, monkeypatch):
+    harness.install(FakeApi())
+    monkeypatch.setattr(
+        "agentarts.sdk.service.iam_client.IAMClient",
+        lambda **k: FakeIAM(RuntimeError("403 Forbidden")),
+    )
+    run(harness, ["create-proxy", "--custom-model-provider-id", MP])
+    assert harness.messages == [(
+        "error",
+        "Failed to create agency with policy. Please provide a valid agency_name parameter. "
+        "Error: 403 Forbidden",
+    )]
+
+
+def test_create_proxy_invalid_json(harness):
+    harness.install(FakeApi())
+    run(harness, [
+        "create-proxy", "--custom-model-provider-id", MP,
+        "--inbound-authorizer-configuration", "{bad",
+    ])
+    assert harness.messages == [("error", "Invalid JSON format")]
+
+
+def test_create_proxy_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, CREATE_PROXY_ARGS)
+    assert harness.messages == [
+        ("error", "Error creating model proxy (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_create_proxy_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, CREATE_PROXY_ARGS)
+    assert harness.messages == [
+        ("error", f"Error creating model proxy: Request error: {TRANSPORT}")
+    ]
+
+
+def test_create_proxy_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, CREATE_PROXY_ARGS)
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_update_proxy_success(harness):
+    api = harness.install(FakeApi({"update_model_proxy": UpdateModelProxyResponse(gateway_id=PROXY)}))
+    run(harness, ["update-proxy", PROXY, "--tags", '[{"key": "Environment", "value": "test"}]'])
+    assert harness.messages == [
+        ("success", "Model proxy updated successfully:"), ("success", PROXY_UPDATE_JSON),
+    ]
+    request = api.request_for("update_model_proxy")
+    assert request.gateway_id == PROXY
+    assert request.body.tags == [{"key": "Environment", "value": "test"}]
+
+
+def test_update_proxy_no_tags(harness):
+    api = harness.install(FakeApi())
+    run(harness, ["update-proxy", PROXY])
+    assert harness.messages == [(
+        "error", "At least one parameter must be provided for update. Available fields: tags"
+    )]
+    assert api.calls == []
+
+
+def test_update_proxy_invalid_json(harness):
+    harness.install(FakeApi())
+    run(harness, ["update-proxy", PROXY, "--tags", "{bad"])
+    assert harness.messages == [("error", "Invalid JSON format")]
+
+
+def test_update_proxy_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["update-proxy", PROXY, "--tags", '[{"key": "k", "value": "v"}]'])
+    assert harness.messages == [
+        ("error", "Error updating model proxy (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_update_proxy_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["update-proxy", PROXY, "--tags", '[{"key": "k", "value": "v"}]'])
+    assert harness.messages == [
+        ("error", f"Error updating model proxy: Request error: {TRANSPORT}")
+    ]
+
+
+def test_update_proxy_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["update-proxy", PROXY, "--tags", '[{"key": "k", "value": "v"}]'])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_disassociate_proxies_success(harness):
+    api = harness.install(FakeApi({
+        "batch_disassociate_model_proxies": BatchDisassociateModelProxiesResponse(
+            success_details=[], failed_details=[]
+        )
+    }))
+    run(harness, ["disassociate-proxies", "--unbindings", UNBINDINGS])
+    assert harness.messages == [
+        ("success", "Model proxies disassociated successfully:"), ("success", DISASSOCIATE_JSON),
+    ]
+    body = api.request_for("batch_disassociate_model_proxies").body
+    assert body.unbindings == [{"custom_model_provider_id": MP, "gateway_id": PROXY}]
+
+
+def test_disassociate_proxies_keeps_unknown_user_keys(harness):
+    api = harness.install(FakeApi({
+        "batch_disassociate_model_proxies": BatchDisassociateModelProxiesResponse()
+    }))
+    run(harness, [
+        "disassociate-proxies", "--unbindings",
+        '[{"custom_model_provider_id": "mp-1", "gateway_id": "proxy-gw-1", "user_extra": 1}]',
+    ])
+    body = api.request_for("batch_disassociate_model_proxies").body
+    assert body.unbindings == [
+        {"custom_model_provider_id": MP, "gateway_id": PROXY, "user_extra": 1}
+    ]
+
+
+def test_disassociate_proxies_invalid_json(harness):
+    harness.install(FakeApi())
+    run(harness, ["disassociate-proxies", "--unbindings", "{bad"])
+    assert harness.messages == [("error", "Invalid JSON format")]
+
+
+def test_disassociate_proxies_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["disassociate-proxies", "--unbindings", UNBINDINGS])
+    assert harness.messages == [
+        ("error", "Error disassociating model proxies (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_disassociate_proxies_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["disassociate-proxies", "--unbindings", UNBINDINGS])
+    assert harness.messages == [
+        ("error", f"Error disassociating model proxies: Request error: {TRANSPORT}")
+    ]
+
+
+def test_disassociate_proxies_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["disassociate-proxies", "--unbindings", UNBINDINGS])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+# --------------------------------------------------------------------------- #
+# Quota commands
+# --------------------------------------------------------------------------- #
+
+QUOTA_LIST_JSON = (
+    '[\n  {\n    "min": 1,\n    "max": 100,\n    "quota": 10,\n    "used": 1,'
+    '\n    "type": "model_providers_count"\n  }\n]'
 )
 
 
-class TestCustomModelProviderCLI:
-    """Test Custom Model Provider CLI commands"""
-
-    # ------------------------------------------------------------------ #
-    # Helper functions
-    # ------------------------------------------------------------------ #
-    def test_parse_json_valid(self):
-        """Test _parse_json with valid JSON"""
-        json_str = '{"key": "value"}'
-        result = _parse_json(json_str)
-        assert result == {"key": "value"}
-
-    def test_parse_json_invalid(self):
-        """Test _parse_json with invalid JSON"""
-        invalid_json = '{"key": "value"'
-        with pytest.raises(ValueError, match="Invalid JSON format"):
-            _parse_json(invalid_json)
-
-    def test_parse_json_empty(self):
-        """Test _parse_json with empty string"""
-        result = _parse_json("")
-        assert result is None
-
-    def test_parse_json_none(self):
-        """Test _parse_json with None"""
-        result = _parse_json(None)
-        assert result is None
-
-    def test_format_output_json(self):
-        """Test _format_output with JSON serializable data"""
-        data = {"key": "value"}
-        result = _format_output(data)
-        assert isinstance(result, str)
-        assert "key" in result
-        assert "value" in result
-
-    def test_format_output_non_json(self):
-        """Test _format_output with non-JSON serializable data"""
-        class NonSerializable:
-            def __str__(self):
-                return "NonSerializable object"
-
-        data = NonSerializable()
-        result = _format_output(data)
-        assert isinstance(result, str)
-        assert "NonSerializable object" in result
-
-    def test_validate_pagination_defaults(self):
-        """Test _validate_pagination applies default values"""
-        limit, offset = _validate_pagination(None, None)
-        assert limit == 50
-        assert offset == 0
-
-    def test_validate_pagination_invalid_offset(self):
-        """Test _validate_pagination rejects invalid offset"""
-        with pytest.raises(ValueError, match="Offset must be greater than or equal to 0"):
-            _validate_pagination(None, -1)
-        with pytest.raises(ValueError, match="Offset must be less than or equal to 100000"):
-            _validate_pagination(None, 100001)
-
-    def test_validate_pagination_invalid_limit(self):
-        """Test _validate_pagination rejects invalid limit"""
-        with pytest.raises(ValueError, match="Limit must be greater than 0"):
-            _validate_pagination(0, 0)
-        with pytest.raises(ValueError, match="Limit must be less than or equal to 100"):
-            _validate_pagination(101, 0)
-
-    def test_split_csv(self):
-        """Test _split_csv splits comma-separated values"""
-        assert _split_csv("a,b,c") == ["a", "b", "c"]
-        assert _split_csv("a") == ["a"]
-        assert _split_csv("") is None
-        assert _split_csv(None) is None
-
-    def test_handle_error_with_error_fields(self):
-        """Test _handle_error with error_code and error_msg fields"""
-        mock_result = Mock()
-        mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-        mock_result.error = None
-
-        with patch.object(model_provider_module, "echo_error") as mock_echo_error:
-            model_provider_module._handle_error("test operation", mock_result)
-
-            mock_echo_error.assert_called()
-            call_args = mock_echo_error.call_args[0][0]
-            assert "Error test operation" in call_args
-            assert "400" in call_args
-            assert "Bad request" in call_args
-
-    def test_handle_error_without_error_fields(self):
-        """Test _handle_error without error_code and error_msg fields"""
-        mock_result = Mock()
-        mock_result.data = {"message": "Unknown error"}
-        mock_result.error = "Connection failed"
-
-        with patch.object(model_provider_module, "echo_error") as mock_echo_error:
-            model_provider_module._handle_error("test operation", mock_result)
-
-            mock_echo_error.assert_called()
-            call_args = mock_echo_error.call_args[0][0]
-            assert "Error test operation" in call_args
-
-    # ------------------------------------------------------------------ #
-    # Model provider commands
-    # ------------------------------------------------------------------ #
-    def test_create_provider_command(self):
-        """Test create-provider CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"id": "test-provider-id", "name": "test-provider"}
-            mock_instance.create_model_provider.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-provider",
-                "test-provider",
-                "https://example.com/v1",
-                "--credential-configuration", '{"provider_configuration": {}}',
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.create_model_provider.assert_called_once()
-            call_args = mock_instance.create_model_provider.call_args
-            assert call_args[1]["name"] == "test-provider"
-            assert call_args[1]["base_url"] == "https://example.com/v1"
-            assert call_args[1]["credential_configuration"] == {"provider_configuration": {}}
-
-    def test_create_provider_command_invalid_json(self):
-        """Test create-provider CLI command with invalid JSON"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "create-provider",
-            "test-provider",
-            "https://example.com/v1",
-            "--credential-configuration", '{"invalid json',
-        ])
-
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
-
-    def test_update_provider_command(self):
-        """Test update-provider CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"id": "test-provider-id"}
-            mock_instance.update_model_provider.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-provider",
-                "test-provider-id",
-                "--description", "Updated description",
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.update_model_provider.assert_called_once()
-            call_args = mock_instance.update_model_provider.call_args
-            assert call_args[1]["model_provider_id"] == "test-provider-id"
-            assert call_args[1]["description"] == "Updated description"
-
-    def test_delete_provider_command_cancelled(self):
-        """Test delete-provider CLI command when cancelled"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "delete-provider", "test-provider-id"
-        ], input="n")
-
-        assert result.exit_code == 0
-        assert "Deletion cancelled" in result.output
-
-    def test_delete_provider_command_confirmed(self):
-        """Test delete-provider CLI command when confirmed"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_instance.delete_model_provider.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "delete-provider", "test-provider-id"
-            ], input="y")
-
-            assert result.exit_code == 0
-            mock_instance.delete_model_provider.assert_called_once()
-
-    def test_get_provider_command(self):
-        """Test get-provider CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"id": "test-provider-id", "name": "test-provider"}
-            mock_instance.get_model_provider.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "get-provider", "test-provider-id"
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.get_model_provider.assert_called_once()
-
-    def test_list_providers_command(self):
-        """Test list-providers CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"total": 0, "model_providers": []}
-            mock_instance.list_model_providers.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, ["list-providers"])
-
-            assert result.exit_code == 0
-            mock_instance.list_model_providers.assert_called_once()
-
-    def test_list_providers_command_with_filters(self):
-        """Test list-providers CLI command with filters"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"total": 1, "model_providers": [{"name": "test"}]}
-            mock_instance.list_model_providers.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-providers",
-                "--name", "test",
-                "--model-provider-id", "test-provider-id",
-                "--limit", "10",
-                "--offset", "0",
-                "--tag-key-exists", "key1,key2",
-            ])
-
-            assert result.exit_code == 0
-            call_args = mock_instance.list_model_providers.call_args
-            assert call_args[1]["name"] == "test"
-            assert call_args[1]["model_provider_id"] == "test-provider-id"
-            assert call_args[1]["limit"] == 10
-            assert call_args[1]["offset"] == 0
-            assert call_args[1]["tag_key_exists"] == ["key1", "key2"]
-
-    def test_list_providers_command_invalid_limit(self):
-        """Test list-providers CLI command with invalid limit"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "list-providers", "--limit", "0"
-        ])
-
-        assert result.exit_code == 0
-        assert "Limit must be greater than 0" in result.output
-
-    # ------------------------------------------------------------------ #
-    # Model service commands
-    # ------------------------------------------------------------------ #
-    def test_create_model_command(self):
-        """Test create-model CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"id": "test-model-id"}
-            mock_instance.create_model.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-model",
-                "test-provider-id",
-                "--model", "qwen2.5-72b",
-                "--model-service-name", "my-model",
-                "--type", "completions,embeddings",
-                "--protocol", "openai",
-                "--description", "Test model",
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.create_model.assert_called_once()
-            call_args = mock_instance.create_model.call_args
-            assert call_args[1]["model_provider_id"] == "test-provider-id"
-            assert call_args[1]["model"] == "qwen2.5-72b"
-            assert call_args[1]["model_service_name"] == "my-model"
-            assert call_args[1]["type_"] == ["completions", "embeddings"]
-            assert call_args[1]["protocol"] == "openai"
-            assert call_args[1]["description"] == "Test model"
-
-    def test_list_models_command(self):
-        """Test list-models CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"total": 0, "models": []}
-            mock_instance.list_models.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-models", "test-provider-id"
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.list_models.assert_called_once()
-            call_args = mock_instance.list_models.call_args
-            assert call_args[1]["model_provider_id"] == "test-provider-id"
-            assert call_args[1]["limit"] == 50
-            assert call_args[1]["offset"] == 0
-
-    # ------------------------------------------------------------------ #
-    # Model proxy commands
-    # ------------------------------------------------------------------ #
-    def test_create_proxy_command(self):
-        """Test create-proxy CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"gateway_id": "test-gateway-id"}
-            mock_instance.create_model_proxy.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-proxy",
-                "--custom-model-provider-id", "test-provider-id",
-                "--name", "test-proxy",
-                "--description", "Test proxy",
-                "--inbound-authorizer-type", "iam",
-                "--agency-name", "TestAgency",
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.create_model_proxy.assert_called_once()
-            call_args = mock_instance.create_model_proxy.call_args
-            assert call_args[1]["custom_model_provider_id"] == "test-provider-id"
-            assert call_args[1]["name"] == "test-proxy"
-            assert call_args[1]["description"] == "Test proxy"
-            assert call_args[1]["inbound_authorizer_type"] == "iam"
-            assert call_args[1]["agency_name"] == "TestAgency"
-
-    def test_update_proxy_command(self):
-        """Test update-proxy CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"gateway_id": "test-gateway-id"}
-            mock_instance.update_model_proxy.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-proxy",
-                "test-gateway-id",
-                "--tags", '[{"key": "Environment", "value": "test"}]',
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.update_model_proxy.assert_called_once()
-            call_args = mock_instance.update_model_proxy.call_args
-            assert call_args[1]["gateway_id"] == "test-gateway-id"
-            assert call_args[1]["tags"] == [{"key": "Environment", "value": "test"}]
-
-    def test_disassociate_proxies_command(self):
-        """Test disassociate-proxies CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"success_details": []}
-            mock_instance.batch_disassociate_model_proxies.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "disassociate-proxies",
-                "--unbindings",
-                '[{"custom_model_provider_id": "test-provider-id", "gateway_id": "test-gateway-id"}]',
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.batch_disassociate_model_proxies.assert_called_once()
-            call_args = mock_instance.batch_disassociate_model_proxies.call_args
-            assert call_args[1]["unbindings"] == [
-                {"custom_model_provider_id": "test-provider-id", "gateway_id": "test-gateway-id"}
-            ]
-
-    # ------------------------------------------------------------------ #
-    # Quota commands
-    # ------------------------------------------------------------------ #
-    def test_list_quotas_command(self):
-        """Test list-quotas CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"total": 0, "quotas": []}
-            mock_instance.list_model_management_quotas.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-quotas",
-                "--custom-model-provider-id", "test-provider-id",
-                "--limit", "10",
-                "--offset", "0",
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.list_model_management_quotas.assert_called_once()
-            call_args = mock_instance.list_model_management_quotas.call_args
-            assert call_args[1]["custom_model_provider_id"] == "test-provider-id"
-            assert call_args[1]["limit"] == 10
-            assert call_args[1]["offset"] == 0
-
-    # ------------------------------------------------------------------ #
-    # Client helper
-    # ------------------------------------------------------------------ #
-    def test_get_model_provider_client(self):
-        """Test _get_model_provider_client returns the SDK client"""
-        import agentarts.sdk.custom_model_provider as sdk_module
-
-        with patch.object(sdk_module, "CustomModelProviderClient") as mock_client_class:
-            mock_instance = Mock()
-            mock_client_class.return_value = mock_instance
-
-            result = model_provider_module._get_model_provider_client(verify_ssl=True)
-
-            assert result == mock_instance
-            mock_client_class.assert_called_once_with(verify_ssl=True)
-
-    def test_get_model_provider_client_skip_ssl(self):
-        """Test _get_model_provider_client with SSL verification skipped"""
-        import agentarts.sdk.custom_model_provider as sdk_module
-
-        with patch.object(sdk_module, "CustomModelProviderClient") as mock_client_class:
-            mock_instance = Mock()
-            mock_client_class.return_value = mock_instance
-
-            result = model_provider_module._get_model_provider_client(verify_ssl=False)
-
-            assert result == mock_instance
-            mock_client_class.assert_called_once_with(verify_ssl=False)
-
-    # ------------------------------------------------------------------ #
-    # Error paths: model provider commands
-    # ------------------------------------------------------------------ #
-    def test_create_provider_command_error_response(self):
-        """Test create-provider CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.create_model_provider.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-provider", "test-provider", "https://example.com/v1",
-                "--credential-configuration", '{"provider_configuration": {}}',
-            ])
-
-            assert result.exit_code == 0
-            assert "Error creating model provider (Code: 400)" in result.output
-
-    def test_create_provider_command_unexpected_error(self):
-        """Test create-provider CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.create_model_provider.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-provider", "test-provider", "https://example.com/v1",
-                "--credential-configuration", '{"provider_configuration": {}}',
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_update_provider_command_invalid_json(self):
-        """Test update-provider CLI command with invalid JSON"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "update-provider", "test-provider-id",
-            "--tags", '{"invalid json',
-        ])
-
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
-
-    def test_update_provider_command_error_response(self):
-        """Test update-provider CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.update_model_provider.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-provider", "test-provider-id", "--description", "Updated",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error updating model provider (Code: 400)" in result.output
-
-    def test_update_provider_command_unexpected_error(self):
-        """Test update-provider CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.update_model_provider.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-provider", "test-provider-id", "--description", "Updated",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_delete_provider_command_error_response(self):
-        """Test delete-provider CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.delete_model_provider.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "delete-provider", "test-provider-id",
-            ], input="y")
-
-            assert result.exit_code == 0
-            assert "Error deleting model provider (Code: 400)" in result.output
-
-    def test_delete_provider_command_unexpected_error(self):
-        """Test delete-provider CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.delete_model_provider.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "delete-provider", "test-provider-id",
-            ], input="y")
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_get_provider_command_error_response(self):
-        """Test get-provider CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "404", "error_msg": "Not found"}
-            mock_result.error = None
-            mock_instance.get_model_provider.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "get-provider", "test-provider-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error getting model provider (Code: 404)" in result.output
-
-    def test_get_provider_command_unexpected_error(self):
-        """Test get-provider CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.get_model_provider.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "get-provider", "test-provider-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_list_providers_command_error_response(self):
-        """Test list-providers CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "500", "error_msg": "Server error"}
-            mock_result.error = None
-            mock_instance.list_model_providers.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-providers",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error listing model providers (Code: 500)" in result.output
-
-    def test_list_providers_command_unexpected_error(self):
-        """Test list-providers CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.list_model_providers.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-providers",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    # ------------------------------------------------------------------ #
-    # Error paths: model service commands
-    # ------------------------------------------------------------------ #
-    def test_create_model_command_error_response(self):
-        """Test create-model CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.create_model.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-model", "test-provider-id",
-                "--model", "qwen2.5-72b",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error creating model (Code: 400)" in result.output
-
-    def test_create_model_command_value_error(self):
-        """Test create-model CLI command with ValueError"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.create_model.side_effect = ValueError("bad parameter")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-model", "test-provider-id",
-                "--model", "qwen2.5-72b",
-            ])
-
-            assert result.exit_code == 0
-            assert "bad parameter" in result.output
-
-    def test_create_model_command_unexpected_error(self):
-        """Test create-model CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.create_model.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-model", "test-provider-id",
-                "--model", "qwen2.5-72b",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_update_model_command(self):
-        """Test update-model CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"id": "test-model-id"}
-            mock_instance.update_model.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-model", "test-provider-id", "test-model-id",
-                "--description", "Updated description",
-                "--type", "completions,embeddings",
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.update_model.assert_called_once()
-            call_args = mock_instance.update_model.call_args
-            assert call_args[1]["model_provider_id"] == "test-provider-id"
-            assert call_args[1]["model_id"] == "test-model-id"
-            assert call_args[1]["description"] == "Updated description"
-            assert call_args[1]["type_"] == ["completions", "embeddings"]
-
-    def test_update_model_command_error_response(self):
-        """Test update-model CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.update_model.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-model", "test-provider-id", "test-model-id",
-                "--description", "Updated description",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error updating model (Code: 400)" in result.output
-
-    def test_update_model_command_value_error(self):
-        """Test update-model CLI command with ValueError"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.update_model.side_effect = ValueError("bad parameter")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-model", "test-provider-id", "test-model-id",
-                "--description", "Updated description",
-            ])
-
-            assert result.exit_code == 0
-            assert "bad parameter" in result.output
-
-    def test_update_model_command_unexpected_error(self):
-        """Test update-model CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.update_model.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-model", "test-provider-id", "test-model-id",
-                "--description", "Updated description",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_delete_model_command_cancelled(self):
-        """Test delete-model CLI command when cancelled"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "delete-model", "test-provider-id", "test-model-id",
-        ], input="n")
-
-        assert result.exit_code == 0
-        assert "Deletion cancelled" in result.output
-
-    def test_delete_model_command_confirmed(self):
-        """Test delete-model CLI command when confirmed"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_instance.delete_model.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "delete-model", "test-provider-id", "test-model-id",
-            ], input="y")
-
-            assert result.exit_code == 0
-            mock_instance.delete_model.assert_called_once()
-
-    def test_delete_model_command_error_response(self):
-        """Test delete-model CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.delete_model.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "delete-model", "test-provider-id", "test-model-id",
-            ], input="y")
-
-            assert result.exit_code == 0
-            assert "Error deleting model (Code: 400)" in result.output
-
-    def test_delete_model_command_unexpected_error(self):
-        """Test delete-model CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.delete_model.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "delete-model", "test-provider-id", "test-model-id",
-            ], input="y")
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_get_model_command(self):
-        """Test get-model CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"id": "test-model-id"}
-            mock_instance.get_model.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "get-model", "test-provider-id", "test-model-id", "--skip-ssl-verification",
-            ])
-
-            assert result.exit_code == 0
-            mock_instance.get_model.assert_called_once()
-            mock_client.assert_called_once_with(verify_ssl=False)
-
-    def test_get_model_command_error_response(self):
-        """Test get-model CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "404", "error_msg": "Not found"}
-            mock_result.error = None
-            mock_instance.get_model.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "get-model", "test-provider-id", "test-model-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error getting model (Code: 404)" in result.output
-
-    def test_get_model_command_unexpected_error(self):
-        """Test get-model CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.get_model.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "get-model", "test-provider-id", "test-model-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_list_models_command_error_response(self):
-        """Test list-models CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "500", "error_msg": "Server error"}
-            mock_result.error = None
-            mock_instance.list_models.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-models", "test-provider-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error listing models (Code: 500)" in result.output
-
-    def test_list_models_command_invalid_offset(self):
-        """Test list-models CLI command with invalid offset"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "list-models", "test-provider-id", "--offset", "-1",
-        ])
-
-        assert result.exit_code == 0
-        assert "Offset must be greater than or equal to 0" in result.output
-
-    def test_list_models_command_unexpected_error(self):
-        """Test list-models CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.list_models.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-models", "test-provider-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    # ------------------------------------------------------------------ #
-    # Error paths: model proxy commands
-    # ------------------------------------------------------------------ #
-    def test_create_proxy_command_invalid_json(self):
-        """Test create-proxy CLI command with invalid JSON"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "create-proxy",
-            "--custom-model-provider-id", "test-provider-id",
-            "--inbound-authorizer-configuration", '{"invalid json',
-        ])
-
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
-
-    def test_create_proxy_command_error_response(self):
-        """Test create-proxy CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.create_model_proxy.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-proxy",
-                "--custom-model-provider-id", "test-provider-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error creating model proxy (Code: 400)" in result.output
-
-    def test_create_proxy_command_unexpected_error(self):
-        """Test create-proxy CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.create_model_proxy.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "create-proxy",
-                "--custom-model-provider-id", "test-provider-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_update_proxy_command_invalid_json(self):
-        """Test update-proxy CLI command with invalid JSON"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "update-proxy", "test-gateway-id",
-            "--tags", '{"invalid json',
-        ])
-
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
-
-    def test_update_proxy_command_no_tags(self):
-        """Test update-proxy CLI command without tags (SDK ValueError)"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.update_model_proxy.side_effect = ValueError(
-                "At least one parameter must be provided for update. Available fields: tags"
-            )
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-proxy", "test-gateway-id",
-            ])
-
-            assert result.exit_code == 0
-            assert "At least one parameter must be provided" in result.output
-
-    def test_update_proxy_command_error_response(self):
-        """Test update-proxy CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.update_model_proxy.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-proxy", "test-gateway-id",
-                "--tags", '[{"key": "Environment", "value": "test"}]',
-            ])
-
-            assert result.exit_code == 0
-            assert "Error updating model proxy (Code: 400)" in result.output
-
-    def test_update_proxy_command_unexpected_error(self):
-        """Test update-proxy CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.update_model_proxy.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "update-proxy", "test-gateway-id",
-                "--tags", '[{"key": "Environment", "value": "test"}]',
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    def test_disassociate_proxies_command_invalid_json(self):
-        """Test disassociate-proxies CLI command with invalid JSON"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "disassociate-proxies",
-            "--unbindings", '{"invalid json',
-        ])
-
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
-
-    def test_disassociate_proxies_command_error_response(self):
-        """Test disassociate-proxies CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_result.error = None
-            mock_instance.batch_disassociate_model_proxies.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "disassociate-proxies",
-                "--unbindings", '[{"custom_model_provider_id": "1", "gateway_id": "2"}]',
-            ])
-
-            assert result.exit_code == 0
-            assert "Error disassociating model proxies (Code: 400)" in result.output
-
-    def test_disassociate_proxies_command_unexpected_error(self):
-        """Test disassociate-proxies CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.batch_disassociate_model_proxies.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "disassociate-proxies",
-                "--unbindings", '[{"custom_model_provider_id": "1", "gateway_id": "2"}]',
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
-
-    # ------------------------------------------------------------------ #
-    # Error paths: quota commands
-    # ------------------------------------------------------------------ #
-    def test_list_quotas_command_invalid_limit(self):
-        """Test list-quotas CLI command with invalid limit"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        result = runner.invoke(model_provider_module.custom_model_provider, [
-            "list-quotas", "--limit", "0",
-        ])
-
-        assert result.exit_code == 0
-        assert "Limit must be greater than 0" in result.output
-
-    def test_list_quotas_command_error_response(self):
-        """Test list-quotas CLI command with error response"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "500", "error_msg": "Server error"}
-            mock_result.error = None
-            mock_instance.list_model_management_quotas.return_value = mock_result
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-quotas",
-            ])
-
-            assert result.exit_code == 0
-            assert "Error listing quotas (Code: 500)" in result.output
-
-    def test_list_quotas_command_unexpected_error(self):
-        """Test list-quotas CLI command with unexpected error"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(model_provider_module, "_get_model_provider_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.list_model_management_quotas.side_effect = Exception("boom")
-
-            result = runner.invoke(model_provider_module.custom_model_provider, [
-                "list-quotas",
-            ])
-
-            assert result.exit_code == 0
-            assert "Unexpected error: boom" in result.output
+def _quotas_response():
+    return ListModelManagementQuotasResponse(
+        total=1,
+        quotas=[ModelManagementQuota(min=1, max=100, quota=10, used=1, type="model_providers_count")],
+    )
+
+
+def test_list_quotas_success(harness):
+    api = harness.install(FakeApi({"list_model_management_quotas": _quotas_response()}))
+    run(harness, ["list-quotas", "--custom-model-provider-id", MP, "--limit", "10", "--offset", "0"])
+    assert harness.messages == [
+        ("success", "Total quotas: 1"), ("success", "Quotas:"), ("success", QUOTA_LIST_JSON),
+    ]
+    request = api.request_for("list_model_management_quotas")
+    assert request.custom_model_provider_id == MP
+    assert request.limit == 10
+    assert request.offset == 0
+
+
+def test_list_quotas_empty(harness):
+    harness.install(FakeApi({
+        "list_model_management_quotas": ListModelManagementQuotasResponse(total=0, quotas=[])
+    }))
+    run(harness, ["list-quotas"])
+    assert harness.messages == [
+        ("success", "Total quotas: 0"), ("success", "Quotas:"), ("success", "[]"),
+    ]
+
+
+def test_list_quotas_pagination_defaults(harness):
+    api = harness.install(FakeApi({"list_model_management_quotas": _quotas_response()}))
+    run(harness, ["list-quotas"])
+    request = api.request_for("list_model_management_quotas")
+    assert request.limit == 50
+    assert request.offset == 0
+    assert request.custom_model_provider_id is None
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--limit", "0"], "Limit must be greater than 0"),
+        (["--limit", "101"], "Limit must be less than or equal to 100"),
+        (["--offset", "-1"], "Offset must be greater than or equal to 0"),
+        (["--offset", "100001"], "Offset must be less than or equal to 100000"),
+    ],
+)
+def test_list_quotas_validation(harness, args, message):
+    api = harness.install(FakeApi())
+    run(harness, ["list-quotas", *args])
+    assert harness.messages == [("error", message)]
+    assert api.calls == []
+
+
+def test_list_quotas_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["list-quotas"])
+    assert harness.messages == [
+        ("error", "Error listing quotas (Code: AgentArts.02000001): Bad request")
+    ]
+
+
+def test_list_quotas_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["list-quotas"])
+    assert harness.messages == [("error", f"Error listing quotas: Request error: {TRANSPORT}")]
+
+
+def test_list_quotas_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["list-quotas"])
+    assert harness.messages == [("error", "Unexpected error: boom")]

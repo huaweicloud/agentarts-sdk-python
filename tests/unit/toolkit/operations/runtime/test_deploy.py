@@ -1,7 +1,21 @@
-"""Unit tests for deploy.py module"""
+"""Unit tests for deploy.py after migrating create_agentarts_runtime to the raw
+control-plane channel (generated create_core_runtime / update_core_runtime +
+supplement classes).
 
-from unittest.mock import MagicMock, patch
+The generated client's network methods are faked; the real upstream binder and
+serializer are used so request bodies and response binding are exercised faithfully.
+Assertions cover the create/update decision, the fields sent, the returned dict and
+the exact user-facing messages, which must stay unchanged.
+"""
 
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from huaweicloudsdkagentarts.v1 import AgentArtsClient, model
+from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
+
+from agentarts.toolkit.operations.runtime import deploy as deploy_mod
 from agentarts.toolkit.operations.runtime.deploy import (
     DeployMode,
     create_agentarts_runtime,
@@ -16,365 +30,278 @@ from agentarts.toolkit.utils.runtime.config import (
     StorageConfig,
 )
 
+REGION = "cn-north-4"
+IMAGE = "swr.cn-north-4.myhuaweicloud.com/org/repo:latest"
+
+RESP_PAYLOAD = {
+    "id": "agent-123",
+    "name": "test-agent",
+    "latest_version": "v1",
+    "status": "READY",
+    "version_detail": {
+        "version": "v1",
+        "invoke_config": {
+            "port": 8080,
+            "protocol": "HTTP",
+            "file_transfer_config": {"enabled": False},
+            "url_match_type": "ACCURATE_MATCH",
+            "access_endpoint": "https://agent-123.agentarts.cn-north-4.myhuaweicloud.com",
+        },
+    },
+}
+
+
+@pytest.fixture(scope="module")
+def binder():
+    client = object.__new__(AgentArtsClient)
+    client.model_package = model
+    return client
+
+
+class FakeApi:
+    """Fakes only the network; delegates binding to the real upstream client."""
+
+    def __init__(self, binder, items=None, resp=None, call_exc=None, list_exc=None):
+        self._b = binder
+        self._items = items if items is not None else []
+        self._resp = resp if resp is not None else RESP_PAYLOAD
+        self._call_exc = call_exc
+        self._list_exc = list_exc
+        self.list_calls = []
+        self.api_calls = []
+
+    def _deserialize(self, data, klass):
+        return self._b._deserialize(data, klass)
+
+    def list_core_runtimes(self, request):
+        self.list_calls.append(request)
+        if self._list_exc is not None:
+            raise self._list_exc
+        return self._b._deserialize(
+            {"items": self._items, "total": len(self._items)}, "ListCoreRuntimesResponse"
+        )
+
+    def _call_api(self, **http_info):
+        self.api_calls.append(http_info)
+        if self._call_exc is not None:
+            raise self._call_exc
+        return self._b._deserialize(self._resp, http_info["response_type"])
+
+
+@pytest.fixture
+def harness(monkeypatch, binder):
+    messages = []
+    monkeypatch.setattr(deploy_mod, "echo_success", lambda m: messages.append(("success", m)))
+    monkeypatch.setattr(deploy_mod, "echo_error", lambda m: messages.append(("error", m)))
+    monkeypatch.setattr(deploy_mod, "console", SimpleNamespace(print=lambda *a, **k: None))
+
+    def install(api):
+        monkeypatch.setattr(
+            "agentarts.sdk.service.ControlPlaneClient",
+            lambda *a, **k: SimpleNamespace(sync_client=api),
+        )
+        return api
+
+    return SimpleNamespace(messages=messages, install=install, binder=binder)
+
+
+def sent_body(api):
+    return sanitize_for_serialization(api.api_calls[0]["body"])
+
 
 class TestDeployMode:
     """Tests for DeployMode enum."""
 
     def test_has_local_mode(self):
-        """Has LOCAL mode."""
         assert DeployMode.LOCAL.value == "local"
 
     def test_has_cloud_mode(self):
-        """Has CLOUD mode."""
         assert DeployMode.CLOUD.value == "cloud"
 
 
 class TestCreateAgentartsRuntime:
-    """Tests for create_agentarts_runtime() function."""
+    """Tests for create_agentarts_runtime() (create branch, no existing runtime)."""
 
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_creates_runtime_with_default_description(self, mock_client, tmp_path, monkeypatch):
-        """Creates runtime with default description."""
-        monkeypatch.chdir(tmp_path)
-
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-
-        result = create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-        )
-
+    def test_creates_runtime_with_default_description(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
         assert result is not None
         assert result["id"] == "agent-123"
+        assert api.api_calls[0]["method"] == "POST"
 
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_description_includes_toolkit_info(self, mock_client, tmp_path, monkeypatch):
-        """Description includes AgentArts SDK Toolkit info."""
-        monkeypatch.chdir(tmp_path)
+    def test_description_includes_toolkit_info(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert "AgentArts SDK Toolkit" in sent_body(api)["description"]
 
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
+    def test_uses_custom_description(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        create_agentarts_runtime("test-agent", IMAGE, REGION, description="My custom description")
+        assert sent_body(api)["description"] == "My custom description"
 
-        create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-        )
+    def test_storage_config_absent_passes_none(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert api.api_calls[0]["body"].storage_config is None
 
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert "AgentArts SDK Toolkit" in call_args.kwargs["description"]
+    def test_lifecycle_config_absent_passes_none(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert api.api_calls[0]["body"].lifecycle_config is None
 
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_uses_custom_description(self, mock_client, tmp_path, monkeypatch):
-        """Uses custom description when provided."""
-        monkeypatch.chdir(tmp_path)
+    def test_lifecycle_config_forwarded(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
+            lifecycle_config=LifecycleConfig(idle_session_timeout_sec=600, max_alive_time_sec=86400)))
+        create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
+        assert sent_body(api)["lifecycle_config"] == {
+            "idle_session_timeout_sec": 600, "max_alive_time_sec": 86400}
 
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-
-        create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-            description="My custom description",
-        )
-
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["description"] == "My custom description"
-
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_storage_config_absent_passes_none(self, mock_client, tmp_path, monkeypatch):
-        """storage_config kwarg is None when not configured."""
-        monkeypatch.chdir(tmp_path)
-
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-
-        create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-        )
-
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["storage_config"] is None
-
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_lifecycle_config_absent_passes_none(self, mock_client, tmp_path, monkeypatch):
-        """An unset lifecycle block leaves service defaults unchanged."""
-        monkeypatch.chdir(tmp_path)
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-
-        create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-        )
-
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["lifecycle_config"] is None
-
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_lifecycle_config_forwarded(self, mock_client, tmp_path, monkeypatch):
-        """Configured lifecycle limits are forwarded during deploy."""
-        monkeypatch.chdir(tmp_path)
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-        agent_config = AgentArtsConfig(
-            runtime=AgentArtsRuntimeConfig(
-                lifecycle_config=LifecycleConfig(
-                    idle_session_timeout_sec=600,
-                    max_alive_time_sec=86400,
-                )
-            )
-        )
-
-        create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-            agent_config=agent_config,
-        )
-
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["lifecycle_config"] == {
-            "idle_session_timeout_sec": 600,
-            "max_alive_time_sec": 86400,
-        }
-
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_storage_config_null_placeholder_does_not_break_deploy(self, mock_client, tmp_path, monkeypatch):
-        """An all-null placeholder storage_config (as written by `agentarts init`)
-        is treated as unset so a freshly initialized agent still deploys."""
-        monkeypatch.chdir(tmp_path)
-
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-
-        # Mirrors the null block written by create_config_file in init.py
-        agent_config = AgentArtsConfig(
-            runtime=AgentArtsRuntimeConfig(
-                storage_config=StorageConfig(sfs_turbo=SfsTurboConfig())
-            )
-        )
-
-        result = create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-            agent_config=agent_config,
-        )
-
+    def test_storage_config_null_placeholder_does_not_break_deploy(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
+            storage_config=StorageConfig(sfs_turbo=SfsTurboConfig())))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
         assert result is not None
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["storage_config"] is None
+        assert api.api_calls[0]["body"].storage_config is None
 
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_storage_config_partial_without_id_not_blocked(self, mock_client, tmp_path, monkeypatch):
-        """Requirement: deploy must NOT block when the user hasn't configured
-        storage. A storage_config with only sfs_path/mount_path but no
-        sfs_turbo_id is treated as unset (no blocking, nothing sent)."""
-        monkeypatch.chdir(tmp_path)
-
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-
-        agent_config = AgentArtsConfig(
-            runtime=AgentArtsRuntimeConfig(
-                storage_config=StorageConfig(
-                    sfs_turbo=SfsTurboConfig(sfs_path="/share/sub", mount_path="/data")
-                )
-            )
-        )
-
-        result = create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-            agent_config=agent_config,
-        )
-
+    def test_storage_config_partial_without_id_not_blocked(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
+            storage_config=StorageConfig(sfs_turbo=SfsTurboConfig(sfs_path="/share/sub", mount_path="/data"))))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
         assert result is not None
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["storage_config"] is None
+        assert api.api_calls[0]["body"].storage_config is None
 
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_storage_config_forwarded(self, mock_client, tmp_path, monkeypatch):
-        """A populated storage_config is forwarded to create_or_update_agent."""
-        monkeypatch.chdir(tmp_path)
+    def test_storage_config_forwarded(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
+            storage_config=StorageConfig(sfs_turbo=SfsTurboConfig(
+                sfs_turbo_id="12345678-1234-1234-1234-123456789012",
+                sfs_path="/share/sub", mount_path="/data", read_only=True))))
+        create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
+        assert sent_body(api)["storage_config"] == {"sfs_turbo": [{
+            "sfs_turbo_id": "12345678-1234-1234-1234-123456789012",
+            "sfs_path": "/share/sub", "mount_path": "/data", "read_only": True}]}
 
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
+    def test_storage_config_session_storage_only_forwarded(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
+            storage_config=StorageConfig(session_storage=SessionStorageConfig(mount_path="/home/user/sessions"))))
+        create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
+        assert sent_body(api)["storage_config"] == {"session_storage": {"mount_path": "/home/user/sessions"}}
 
-        agent_config = AgentArtsConfig(
-            runtime=AgentArtsRuntimeConfig(
-                storage_config=StorageConfig(
-                    sfs_turbo=SfsTurboConfig(
-                        sfs_turbo_id="12345678-1234-1234-1234-123456789012",
-                        sfs_path="/share/sub",
-                        mount_path="/data",
-                        read_only=True,
-                    )
-                )
-            )
-        )
+    def test_storage_config_both_fields_forwarded(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
+            storage_config=StorageConfig(
+                sfs_turbo=SfsTurboConfig(sfs_turbo_id="12345678-1234-1234-1234-123456789012", mount_path="/data"),
+                session_storage=SessionStorageConfig(mount_path="/home/user/sessions"))))
+        create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
+        assert sent_body(api)["storage_config"] == {
+            "sfs_turbo": [{"sfs_turbo_id": "12345678-1234-1234-1234-123456789012", "mount_path": "/data"}],
+            "session_storage": {"mount_path": "/home/user/sessions"}}
 
-        create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-            agent_config=agent_config,
-        )
-
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["storage_config"] == {
-            "sfs_turbo": [{
-                "sfs_turbo_id": "12345678-1234-1234-1234-123456789012",
-                "sfs_path": "/share/sub",
-                "mount_path": "/data",
-                "read_only": True,
-            }]
-        }
-
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_storage_config_session_storage_only_forwarded(self, mock_client, tmp_path, monkeypatch):
-        """session_storage alone is forwarded without sfs_turbo."""
-        monkeypatch.chdir(tmp_path)
-
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-
-        agent_config = AgentArtsConfig(
-            runtime=AgentArtsRuntimeConfig(
-                storage_config=StorageConfig(
-                    session_storage=SessionStorageConfig(mount_path="/home/user/sessions"),
-                ),
-            ),
-        )
-
-        create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-            agent_config=agent_config,
-        )
-
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["storage_config"] == {
-            "session_storage": {"mount_path": "/home/user/sessions"},
-        }
-
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_storage_config_both_fields_forwarded(self, mock_client, tmp_path, monkeypatch):
-        """Both sfs_turbo and session_storage are forwarded together."""
-        monkeypatch.chdir(tmp_path)
-
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-        mock_client_instance.create_or_update_agent.return_value = {
-            "id": "agent-123",
-            "latest_version": "v1",
-        }
-
-        agent_config = AgentArtsConfig(
-            runtime=AgentArtsRuntimeConfig(
-                storage_config=StorageConfig(
-                    sfs_turbo=SfsTurboConfig(
-                        sfs_turbo_id="12345678-1234-1234-1234-123456789012",
-                        mount_path="/data",
-                    ),
-                    session_storage=SessionStorageConfig(mount_path="/home/user/sessions"),
-                ),
-            ),
-        )
-
-        create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-            agent_config=agent_config,
-        )
-
-        call_args = mock_client_instance.create_or_update_agent.call_args
-        assert call_args.kwargs["storage_config"] == {
-            "sfs_turbo": [{
-                "sfs_turbo_id": "12345678-1234-1234-1234-123456789012",
-                "mount_path": "/data",
-            }],
-            "session_storage": {"mount_path": "/home/user/sessions"},
-        }
-
-    @patch("agentarts.toolkit.operations.runtime.deploy.RuntimeClient")
-    def test_storage_config_requires_mount_path_when_id_set(self, mock_client, tmp_path, monkeypatch):
-        """When sfs_turbo_id is set, mount_path is required (returns None)."""
-        monkeypatch.chdir(tmp_path)
-
-        mock_client_instance = MagicMock()
-        mock_client.return_value = mock_client_instance
-
-        agent_config = AgentArtsConfig(
-            runtime=AgentArtsRuntimeConfig(
-                storage_config=StorageConfig(
-                    sfs_turbo=SfsTurboConfig(
-                        sfs_turbo_id="12345678-1234-1234-1234-123456789012",
-                        sfs_path="/share/sub",
-                    )
-                )
-            )
-        )
-
-        result = create_agentarts_runtime(
-            agent_name="test-agent",
-            swr_image="swr.cn-north-4.myhuaweicloud.com/org/repo:latest",
-            region="cn-north-4",
-            agent_config=agent_config,
-        )
-
+    def test_storage_config_requires_mount_path_when_id_set(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
+            storage_config=StorageConfig(sfs_turbo=SfsTurboConfig(
+                sfs_turbo_id="12345678-1234-1234-1234-123456789012", sfs_path="/share/sub"))))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
         assert result is None
-        mock_client_instance.create_or_update_agent.assert_not_called()
+        assert api.api_calls == []
+        assert any("mount_path is required" in m for _, m in harness.messages)
+
+
+class TestCreateUpdateDecision:
+    """The upsert decision and the supplement fields on the wire."""
+
+    def test_existing_runtime_triggers_update(self, harness):
+        api = harness.install(FakeApi(harness.binder, items=[{"id": "rt-9", "name": "test-agent"}]))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert result is not None
+        call = api.api_calls[0]
+        assert call["method"] == "PUT"
+        assert call["resource_path"] == "/v1/core/runtimes/{runtime_id}"
+        assert call["path_params"] == {"runtime_id": "rt-9"}
+        assert call["response_type"].__name__ == "UpdateCoreRuntimeResponseSupplement"
+
+    def test_no_match_triggers_create(self, harness):
+        api = harness.install(FakeApi(harness.binder, items=[]))
+        create_agentarts_runtime("test-agent", IMAGE, REGION)
+        call = api.api_calls[0]
+        assert call["method"] == "POST"
+        assert call["resource_path"] == "/v1/core/runtimes"
+        assert call["response_type"].__name__ == "CreateCoreRuntimeResponseSupplement"
+
+    def test_exact_name_filter_ignores_partial_match(self, harness):
+        api = harness.install(FakeApi(harness.binder, items=[{"id": "rt-x", "name": "test-agent-canary"}]))
+        create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert api.api_calls[0]["method"] == "POST"
+        assert api.list_calls[0].name == "test-agent"
+        assert api.list_calls[0].match_type == "EXACT"
+
+    def test_create_invoke_config_carries_supplement_fields(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        create_agentarts_runtime("test-agent", IMAGE, REGION)
+        invoke = sent_body(api)["invoke_config"]
+        assert invoke == {"protocol": "HTTP", "port": 8080,
+                          "file_transfer_config": {"enabled": False},
+                          "url_match_type": "ACCURATE_MATCH"}
+
+    def test_update_invoke_config_carries_supplement_fields(self, harness):
+        api = harness.install(FakeApi(harness.binder, items=[{"id": "rt-9", "name": "test-agent"}]))
+        create_agentarts_runtime("test-agent", IMAGE, REGION)
+        invoke = sent_body(api)["invoke_config"]
+        assert invoke["file_transfer_config"] == {"enabled": False}
+        assert invoke["url_match_type"] == "ACCURATE_MATCH"
+        assert invoke["port"] == 8080
+        assert invoke["protocol"] == "HTTP"
+
+    def test_update_body_carries_network_and_gateway(self, harness):
+        from agentarts.toolkit.utils.runtime.config import NetworkConfig
+        api = harness.install(FakeApi(harness.binder, items=[{"id": "rt-9", "name": "test-agent"}]))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
+            network_config=NetworkConfig(network_mode="PUBLIC"), agent_gateway_id="gw-1"))
+        create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
+        body = sent_body(api)
+        assert body["network_config"] == {"network_mode": "PUBLIC"}
+        assert body["agent_gateway_id"] == "gw-1"
+
+    def test_identity_placeholder_emits_iam_only(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig())
+        create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
+        assert sent_body(api)["identity_configuration"] == {"authorizer_type": "IAM"}
+
+    def test_returned_dict_includes_access_endpoint(self, harness):
+        api = harness.install(FakeApi(harness.binder))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert result["version_detail"]["invoke_config"]["access_endpoint"] == \
+            "https://agent-123.agentarts.cn-north-4.myhuaweicloud.com"
+
+    def test_success_message_exact(self, harness):
+        harness.install(FakeApi(harness.binder))
+        create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert ("success",
+                "Runtime 'test-agent(v1)'created/updated successfully with [dim]ID: agent-123[/dim]"
+                ) in harness.messages
+
+
+class TestCreateAgentartsRuntimeFailure:
+    """Failure branches keep the exact error prefix and return None."""
+
+    def test_list_failure_returns_none(self, harness):
+        harness.install(FakeApi(harness.binder, list_exc=RuntimeError("boom")))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert result is None
+        assert ("error", "Failed to create runtime: boom") in harness.messages
+
+    def test_call_failure_returns_none(self, harness):
+        harness.install(FakeApi(harness.binder, call_exc=RuntimeError("kaboom")))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert result is None
+        assert ("error", "Failed to create runtime: kaboom") in harness.messages
 
 
 class TestDeployProject:
@@ -383,18 +310,13 @@ class TestDeployProject:
     @patch("agentarts.toolkit.operations.runtime.deploy.check_docker_available")
     @patch("agentarts.toolkit.operations.runtime.deploy.check_dockerfile_exists")
     def test_returns_false_when_no_config(self, mock_docker, mock_dockerfile, tmp_path, monkeypatch):
-        """Returns False when no configuration file exists."""
         monkeypatch.chdir(tmp_path)
-
         result = deploy_project()
-
         assert result is False
 
     @patch("agentarts.toolkit.operations.runtime.deploy.check_docker_available")
     def test_returns_false_when_docker_not_available(self, mock_docker, tmp_path, monkeypatch):
-        """Returns False when Docker is not available."""
         mock_docker.return_value = False
-
         config_content = """
 default_agent: test-agent
 agents:
@@ -409,9 +331,7 @@ agents:
 """
         (tmp_path / ".agentarts_config.yaml").write_text(config_content)
         monkeypatch.chdir(tmp_path)
-
         result = deploy_project()
-
         assert result is False
 
     @patch("agentarts.toolkit.operations.runtime.deploy.check_docker_available")
@@ -419,12 +339,10 @@ agents:
     @patch("agentarts.toolkit.operations.runtime.deploy.build_docker_image")
     @patch("agentarts.toolkit.operations.runtime.deploy.run_container")
     def test_local_mode_runs_container(self, mock_build, mock_run, mock_docker, mock_dockerfile, tmp_path, monkeypatch):
-        """Local mode runs container directly."""
         mock_build.return_value = True
         mock_run.return_value = True
         mock_docker.return_value = True
         mock_dockerfile.return_value = True
-
         config_content = """
 default_agent: test-agent
 agents:
@@ -443,7 +361,5 @@ agents:
         (tmp_path / ".agentarts_config.yaml").write_text(config_content)
         (tmp_path / "Dockerfile").write_text("FROM python:3.10-slim")
         monkeypatch.chdir(tmp_path)
-
         result = deploy_project(mode=DeployMode.LOCAL)
-
         assert result is True

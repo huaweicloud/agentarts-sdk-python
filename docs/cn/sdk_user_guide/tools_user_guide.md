@@ -135,8 +135,121 @@ client.stop_session()  # 可选
 
 ---
 
+## 管理面方法调用
+
+> **须知**
+>
+> 为与华为云SDK保持同步更新，管理面方法的调用方式发生变更，需使用请求类构造参数，调用后返回对应的响应类。原有调用方式暂时保留，后续不再更新，计划下线，建议您尽快完成切换。
+
+**表1** 管理面方法对照
+
+| 存量方法（暂时保留） | 新方法 | 说明 |
+| --- | --- | --- |
+| create_code_interpreter | **create_core_code_interpreter** | 创建代码解释器 |
+| list_code_interpreters | **list_core_code_interpreters** | 查询代码解释器列表 |
+| get_code_interpreter | **show_core_code_interpreter** | 获取代码解释器详情 |
+| update_code_interpreter | **update_core_code_interpreter** | 更新代码解释器 |
+| delete_code_interpreter | **delete_core_code_interpreter** | 删除代码解释器 |
+
+**表2** 管理面方法请求与响应类
+
+| 新方法 | 请求类 | 响应类 | 参数说明 |
+| --- | --- | --- | --- |
+| create_core_code_interpreter | CreateCoreCodeInterpreterRequest | CreateCoreCodeInterpreterResponse | [创建代码解释器](https://support.huaweicloud.com/api-agentarts/CreateCoreCodeInterpreter.html) |
+| list_core_code_interpreters | ListCoreCodeInterpretersRequest | ListCoreCodeInterpretersResponse | [查询代码解释器列表](https://support.huaweicloud.com/api-agentarts/ListCoreCodeInterpreters.html) |
+| show_core_code_interpreter | ShowCoreCodeInterpreterRequest | ShowCoreCodeInterpreterResponse | [查询代码解释器详情](https://support.huaweicloud.com/api-agentarts/ShowCoreCodeInterpreter.html) |
+| update_core_code_interpreter | UpdateCoreCodeInterpreterRequest | UpdateCoreCodeInterpreterResponse | [更新代码解释器](https://support.huaweicloud.com/api-agentarts/UpdateCoreCodeInterpreter.html) |
+| delete_core_code_interpreter | DeleteCoreCodeInterpreterRequest | DeleteCoreCodeInterpreterResponse | [删除代码解释器](https://support.huaweicloud.com/api-agentarts/DeleteCoreCodeInterpreter.html) |
+
+请求类与响应类的字段说明、是否必选、取值范围，请参见上表“参数说明”列的API参考链接。
+
+新方法通过`ControlPlaneClient`获取客户端后调用，区域与访问密钥的配置方式与原有方式一致。
+
+**创建代码解释器**
+
+```python
+from agentarts.sdk.service import ControlPlaneClient
+from huaweicloudsdkagentarts.v1 import (
+    CreateCoreCodeInterpreterRequest,
+    CreateCoreCodeInterpreterRequestBody,
+)
+
+cp = ControlPlaneClient("cn-southwest-2")
+resp = cp.sync_client.create_core_code_interpreter(
+    CreateCoreCodeInterpreterRequest(
+        body=CreateCoreCodeInterpreterRequestBody(
+            name="your_code_interpreter_name",
+            auth_type="API_KEY",
+            api_key_name="your_api_key_name",
+        )
+    )
+)
+print(resp.id, resp.access_endpoint)
+```
+
+**查询代码解释器列表**
+
+```python
+from huaweicloudsdkagentarts.v1 import ListCoreCodeInterpretersRequest
+
+resp = cp.sync_client.list_core_code_interpreters(
+    ListCoreCodeInterpretersRequest(limit=10)
+)
+print(resp.total_count)
+for item in resp.items or []:
+    print(item.id, item.name)
+```
+
+**查询代码解释器详情**
+
+```python
+from huaweicloudsdkagentarts.v1 import ShowCoreCodeInterpreterRequest
+
+resp = cp.sync_client.show_core_code_interpreter(
+    ShowCoreCodeInterpreterRequest(code_interpreter_id="your_code_interpreter_id")
+)
+print(resp.status)
+```
+
+**更新代码解释器**
+
+更新请求体支持`observability`、`tags`、`root_ca_certificates`，其余配置在创建时确定。
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    UpdateCoreCodeInterpreterRequest,
+    UpdateCoreCodeInterpreterRequestBody,
+    CoreToolsTag,
+)
+
+resp = cp.sync_client.update_core_code_interpreter(
+    UpdateCoreCodeInterpreterRequest(
+        code_interpreter_id="your_code_interpreter_id",
+        body=UpdateCoreCodeInterpreterRequestBody(
+            tags=[CoreToolsTag(key="env", value="test")]
+        ),
+    )
+)
+```
+
+**删除代码解释器**
+
+```python
+from huaweicloudsdkagentarts.v1 import DeleteCoreCodeInterpreterRequest
+
+cp.sync_client.delete_core_code_interpreter(
+    DeleteCoreCodeInterpreterRequest(code_interpreter_id="your_code_interpreter_id")
+)
+```
+
+代码解释器会话的创建、调用、文件传输等数据面方法的调用方式不变，无需修改。
+
+---
+
 ## 类名
 CodeInterpreter
+
+`CodeInterpreter` 严格定位为**数据面客户端**，仅用于会话、代码/命令执行与文件传输。管理面（代码解释器的创建、查询、更新、删除）统一使用 `ControlPlaneClient`，请参见[管理面方法调用](#管理面方法调用)。下文第1~5个为存量管理面方法，仅为兼容保留，后续下线；第6~17个为数据面方法，保持不变。
 
 ### 初始化
 
@@ -189,12 +302,19 @@ client = CodeInterpreter(
 - 管理Session生命周期
 
 ### 属性
-- control_plane_client: 控制面客户端
+- control_plane_client: 管理面客户端
 - data_plane_client: 数据面客户端
 
 ### 方法
 
+> **须知**
+>
+> 下文第1~5个方法为管理面方法，为与华为云SDK保持同步更新，其调用方式已变更，**这些方法后续不再更新，计划下线，建议您尽快完成切换**，新的调用方式请参见[管理面方法调用](#管理面方法调用)。第6~17个方法为数据面方法，调用方式不变，可继续使用。
+
 #### 1. 创建代码解释器
+
+> 存量方法，后续不再更新，计划下线。建议改用`create_core_code_interpreter`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `create_code_interpreter`
 
 **参数**
@@ -242,6 +362,9 @@ code_interpreter = client.create_code_interpreter(
 ```
 
 #### 2. 查询代码解释器列表
+
+> 存量方法，后续不再更新，计划下线。建议改用`list_core_code_interpreters`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `list_code_interpreters`
 
 **参数**
@@ -268,6 +391,9 @@ result = client.list_code_interpreters(
 ```
 
 #### 3. 更新代码解释器
+
+> 存量方法，后续不再更新，计划下线。建议改用`update_core_code_interpreter`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `update_code_interpreter`
 
 **参数**
@@ -301,6 +427,9 @@ result = client.update_code_interpreter(
 ```
 
 #### 4. 获取代码解释器详情
+
+> 存量方法，后续不再更新，计划下线。建议改用`show_core_code_interpreter`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `get_code_interpreter`
 
 **参数**
@@ -333,6 +462,9 @@ result = client.get_code_interpreter(
 ```
 
 #### 5. 删除代码解释器
+
+> 存量方法，后续不再更新，计划下线。建议改用`delete_core_code_interpreter`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `delete_code_interpreter`
 
 **参数**

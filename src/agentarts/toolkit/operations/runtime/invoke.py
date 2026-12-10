@@ -13,7 +13,6 @@ from agentarts.sdk.service.http_client import SignMode
 from agentarts.sdk.service.runtime_client import LocalRuntimeClient, RuntimeClient
 from agentarts.sdk.utils.constant import (
     _ensure_https,
-    get_control_plane_endpoint,
     get_region,
     get_runtime_data_plane_endpoint,
 )
@@ -135,6 +134,45 @@ def _resolve_agent_info(
     return agent_name, region, agent_id, auth_type or "IAM"
 
 
+def _find_runtime_id_by_name(api, agent_name: str) -> str | None:
+    """Exact-name lookup via the generated list API (same semantics as the previous
+    ``find_agent_by_name``: ``match_type=EXACT`` then exact name filter)."""
+    from huaweicloudsdkagentarts.v1 import ListCoreRuntimesRequest
+
+    listing = api.list_core_runtimes(
+        ListCoreRuntimesRequest(name=agent_name, match_type="EXACT")
+    )
+    match = next((item for item in (listing.items or []) if item.name == agent_name), None)
+    return match.id if match is not None else None
+
+
+def _show_runtime_detail(api, runtime_id: str):
+    """Show a runtime through the generated client, swapping ONLY ``response_type``
+    to the supplement class so ``version_detail.invoke_config.access_endpoint`` is
+    bound. All request construction is reused from the upstream classmethod."""
+    from huaweicloudsdkagentarts.v1 import AgentArtsClient, ShowCoreRuntimeRequest
+
+    from agentarts.sdk.service.control_plane_supplement import ShowCoreRuntimeResponseSupplement
+
+    request = ShowCoreRuntimeRequest(runtime_id=runtime_id)
+    http_info = AgentArtsClient._show_core_runtime_http_info(request)
+    http_info["response_type"] = ShowCoreRuntimeResponseSupplement
+    return api._call_api(**http_info)
+
+
+def _access_endpoint_of(detail) -> str | None:
+    """Read access_endpoint from a bound show response, guarding unset blocks."""
+    if detail is None:
+        return None
+    version_detail = detail.version_detail
+    if version_detail is None:
+        return None
+    invoke_config = version_detail.invoke_config
+    if invoke_config is None:
+        return None
+    return invoke_config.access_endpoint
+
+
 def _check_file_transfer_enabled(
     agent_name: str,
     region: str,
@@ -143,6 +181,10 @@ def _check_file_transfer_enabled(
 ) -> None:
     """
     Check if file transfer is enabled for the agent.
+
+    Uses the raw control-plane channel (``ControlPlaneClient`` + generated
+    ``list_core_runtimes`` / ``show_core_runtime``); the supplement response class
+    carries ``file_transfer_config``.
 
     Args:
         agent_name: Agent name
@@ -153,27 +195,28 @@ def _check_file_transfer_enabled(
     Raises:
         ValueError: If file transfer is not enabled for the agent
     """
-    control_endpoint = get_control_plane_endpoint(region)
-    control_client = RuntimeClient(control_endpoint=control_endpoint, verify_ssl=verify_ssl)
+    from agentarts.sdk.service import ControlPlaneClient
 
-    agent_detail = None
+    control = ControlPlaneClient(region, verify_ssl=verify_ssl)
+    api = control.sync_client
+
+    detail = None
     if agent_id:
-        agent_detail = control_client.find_agent_by_id(agent_id)
+        detail = _show_runtime_detail(api, agent_id)
     else:
-        agent_info = control_client.find_agent_by_name(agent_name)
-        if agent_info:
-            agent_id = agent_info.get("id")
-            if agent_id:
-                agent_detail = control_client.find_agent_by_id(agent_id)
+        found_id = _find_runtime_id_by_name(api, agent_name)
+        if found_id:
+            detail = _show_runtime_detail(api, found_id)
 
-    if not agent_detail:
+    if detail is None:
         raise ValueError(f"Agent '{agent_name}' not found")
 
-    version_detail = agent_detail.get("version_detail") or {}
-    invoke_config_resp = version_detail.get("invoke_config") or {}
-    file_transfer_config = invoke_config_resp.get("file_transfer_config") or {}
+    version_detail = detail.version_detail
+    invoke_config = version_detail.invoke_config if version_detail is not None else None
+    file_transfer_config = invoke_config.file_transfer_config if invoke_config is not None else None
+    enabled = file_transfer_config.enabled if file_transfer_config is not None else False
 
-    if not file_transfer_config.get("enabled", False):
+    if not enabled:
         msg = (
             f"File transfer is not enabled for agent '{agent_name}'. "
             "To enable file transfer, please:\n"
@@ -193,7 +236,8 @@ def _get_data_endpoint(
     Get data plane endpoint for the agent.
 
     First checks if AGENTARTS_RUNTIME_DATA_ENDPOINT is configured.
-    If not, fetches agent info from control plane and extracts access_endpoint.
+    If not, fetches agent info from the management plane and extracts
+    ``access_endpoint`` via the supplement response class.
 
     Args:
         agent_name: Agent name
@@ -206,29 +250,23 @@ def _get_data_endpoint(
     data_endpoint = get_runtime_data_plane_endpoint()
 
     if not data_endpoint:
-        control_endpoint = get_control_plane_endpoint(region)
-        control_client = RuntimeClient(control_endpoint=control_endpoint, verify_ssl=verify_ssl)
+        from agentarts.sdk.service import ControlPlaneClient
+
+        control = ControlPlaneClient(region, verify_ssl=verify_ssl)
+        api = control.sync_client
 
         if agent_id:
-            agent_detail = control_client.find_agent_by_id(agent_id)
-            if agent_detail:
-                version_detail = agent_detail.get("version_detail") or {}
-                invoke_config_resp = version_detail.get("invoke_config") or {}
-                access_endpoint = invoke_config_resp.get("access_endpoint")
+            detail = _show_runtime_detail(api, agent_id)
+            access_endpoint = _access_endpoint_of(detail)
+            if access_endpoint:
+                data_endpoint = access_endpoint
+        else:
+            found_id = _find_runtime_id_by_name(api, agent_name)
+            if found_id:
+                detail = _show_runtime_detail(api, found_id)
+                access_endpoint = _access_endpoint_of(detail)
                 if access_endpoint:
                     data_endpoint = access_endpoint
-        else:
-            agent_info = control_client.find_agent_by_name(agent_name)
-            if agent_info:
-                agent_id = agent_info.get("id")
-                if agent_id:
-                    agent_detail = control_client.find_agent_by_id(agent_id)
-                    if agent_detail:
-                        version_detail = agent_detail.get("version_detail") or {}
-                        invoke_config_resp = version_detail.get("invoke_config") or {}
-                        access_endpoint = invoke_config_resp.get("access_endpoint")
-                        if access_endpoint:
-                            data_endpoint = access_endpoint
 
     if data_endpoint:
         data_endpoint = _ensure_https(data_endpoint)

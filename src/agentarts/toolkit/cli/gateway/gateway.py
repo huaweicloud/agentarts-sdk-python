@@ -2,13 +2,47 @@
 AgentArts Gateway CLI Commands
 
 Provides CLI commands for MCP (Model Context Protocol) gateway operations.
+
+Management-plane calls are routed through ``ControlPlaneClient`` (the generated
+``AgentArtsClient``) using the generated request classes. The high-level
+``agentarts.sdk.gateway.GatewayClient`` is deliberately NOT used or modified
+here, so the published SDK surface keeps its original behaviour.
+
+Request fidelity: the generated request bodies declare every field the legacy
+hand-written HTTP payload sent, so only those fields are populated (generated
+extras such as ``agent_gateway_id`` / ``is_check_permission`` stay unset and are
+therefore not serialized). Nested configuration objects are user-supplied JSON
+dicts; they are assigned as-is and the upstream serializer
+(``huaweicloudsdkcore.utils.http_utils.sanitize_for_serialization``) passes dicts
+through unchanged, preserving unknown user keys. No supplement classes are
+needed for the gateway models.
 """
 
 import json
 from typing import Annotated, Any
 
 import typer
+from huaweicloudsdkagentarts.v1 import (
+    CreateCoreGatewayRequest,
+    CreateCoreGatewayRequestBody,
+    CreateCoreGatewayTargetRequest,
+    CreateCoreGatewayTargetRequestBody,
+    DeleteCoreGatewayRequest,
+    DeleteCoreGatewayTargetRequest,
+    ListCoreGatewaysRequest,
+    ListCoreGatewayTargetsRequest,
+    ShowCoreGatewayRequest,
+    ShowCoreGatewayTargetRequest,
+    UpdateCoreGatewayRequest,
+    UpdateCoreGatewayRequestBody,
+    UpdateCoreGatewayTargetRequest,
+    UpdateCoreGatewayTargetRequestBody,
+)
+from huaweicloudsdkcore.exceptions.exceptions import SdkException, ServiceResponseException
+from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
 
+from agentarts.sdk.service.http_client import RequestResult
+from agentarts.sdk.utils.common import generate_random_string
 from agentarts.toolkit.utils.common import echo_error, echo_success, echo_warning
 
 gateway = typer.Typer(help="Gateway management commands")
@@ -25,11 +59,86 @@ def _parse_json(s: str | None) -> dict[str, Any] | None:
         raise ValueError(msg)
 
 
-def _get_gateway_client(verify_ssl: bool = True):
-    """Get Gateway client"""
-    from agentarts.sdk.gateway import GatewayClient
+def _get_gateway_api(verify_ssl: bool = True):
+    """Get the generated control-plane client used for gateway management calls."""
+    from agentarts.sdk.service import ControlPlaneClient
 
-    return GatewayClient(verify_ssl=verify_ssl)
+    return ControlPlaneClient(verify_ssl=verify_ssl).sync_client
+
+
+def _call(operation) -> RequestResult:
+    """Run a generated-client call, adapting it to the legacy ``RequestResult``.
+
+    The generated SDK returns response objects and raises on failure, while the
+    rendering helpers below consume ``RequestResult``. Adapting here keeps the
+    printed text, JSON key order and exit behaviour unchanged:
+
+    * success: ``data`` is ``sanitize_for_serialization(response)`` - the same
+      dict the legacy raw JSON body produced, in ``openapi_types`` order.
+    * service error: ``data`` carries ``error_code`` / ``error_msg`` so
+      ``_handle_error`` prints ``Error <op> (Code: <code>): <msg>``.
+    * transport error: ``error`` keeps ``BaseHTTPClient``'s ``Request error: {e}``
+      wording (see ``agentarts/sdk/service/http_client.py``).
+    """
+    try:
+        response = operation()
+        data = sanitize_for_serialization(response) if response is not None else None
+        return RequestResult(success=True, status_code=200, data=data)
+    except ServiceResponseException as e:
+        return RequestResult(
+            success=False,
+            status_code=e.status_code,
+            data={"error_code": e.error_code, "error_msg": e.error_msg},
+            error=e.error_msg,
+        )
+    except SdkException as e:
+        return RequestResult(success=False, status_code=0, error=f"Request error: {e}")
+
+
+def _ensure_agency_name(verify_ssl: bool) -> str:
+    """Return the gateway agency name, bootstrapping the agency when missing.
+
+    Reproduces the agency bootstrap the legacy ``GatewayClient.create_gateway``
+    performed, including the exact ``ValueError`` text on a non-409 failure.
+    """
+    from agentarts.sdk.service.iam_client import IAMClient
+
+    iam_client = IAMClient(verify_ssl=verify_ssl)
+
+    agency_name = "AgentArtsCoreGateway"
+    # Set service principal to service.WorkloadSandboxMetadata
+    service_principal = "service.WorkloadSandboxMetadata"
+    trust_policy = {
+        "Version": "5.0",
+        "Statement": [
+            {
+                "Action": ["sts:agencies:assume"],
+                "Effect": "Allow",
+                "Principal": {
+                    "Service": [service_principal]
+                }
+            }
+        ]
+    }
+
+    trust_policy_str = json.dumps(trust_policy)
+
+    try:
+        iam_client.create_agency_with_policy(
+            agency_name=agency_name,
+            trust_policy=trust_policy_str,
+            policy_name="AgentArtsCoreGatewayIdentityAgencyPolicy"
+        )
+    except Exception as e:
+        # A 409 Conflict means the agency already exists with the right policy.
+        if "409" not in str(e):
+            msg = (
+                f"Failed to create agency with policy. Please provide a valid agency_name parameter. "
+                f"Error: {e!s}"
+            )
+            raise ValueError(msg)
+
+    return agency_name
 
 
 def _format_output(data) -> str:
@@ -78,8 +187,21 @@ def create_gateway(
         outbound_network_config = _parse_json(outbound_network_configuration)
         tags_config = _parse_json(tags)
 
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.create_gateway(
+        # Set default name if not provided
+        if name is None:
+            name = f"gateway-{generate_random_string(8)}"
+
+        # Handle agency_name if not provided
+        if agency_name is None:
+            agency_name = _ensure_agency_name(verify_ssl=not skip_ssl_verification)
+
+        if log_delivery_config is None:
+            log_delivery_config = {"enabled": False}
+
+        if outbound_network_config is None:
+            outbound_network_config = {"network_mode": "public"}
+
+        body = CreateCoreGatewayRequestBody(
             name=name,
             description=description,
             protocol_type=protocol_type,
@@ -89,8 +211,10 @@ def create_gateway(
             protocol_configuration=protocol_config,
             log_delivery_configuration=log_delivery_config,
             outbound_network_configuration=outbound_network_config,
-            tags=tags_config
+            tags=tags_config,
         )
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.create_core_gateway(CreateCoreGatewayRequest(body=body)))
 
         if result.success:
             echo_success("Gateway created successfully:")
@@ -123,14 +247,32 @@ def update_gateway(
         log_delivery_config = _parse_json(log_delivery_configuration)
         tags_config = _parse_json(tags)
 
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.update_gateway(
-            gateway_id=gateway_id,
+        # Validate that not all optional parameters are None
+        if all(param is None for param in [
+            description,
+            protocol_config,
+            log_delivery_config,
+            tags_config
+        ]):
+            updateable_fields = [
+                "description",
+                "protocol_configuration",
+                "log_delivery_configuration",
+                "tags"
+            ]
+            msg = f"At least one parameter must be provided for update. Available fields: {', '.join(updateable_fields)}"
+            raise ValueError(msg)
+
+        body = UpdateCoreGatewayRequestBody(
             description=description,
             protocol_configuration=protocol_config,
             log_delivery_configuration=log_delivery_config,
             tags=tags_config,
         )
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.update_core_gateway(
+            UpdateCoreGatewayRequest(gateway_id=gateway_id, body=body)
+        ))
 
         if result.success:
             echo_success("Gateway updated successfully:")
@@ -160,8 +302,8 @@ def delete_gateway(
             echo_success("Deletion cancelled")
             return
 
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.delete_gateway(gateway_id=gateway_id)
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.delete_core_gateway(DeleteCoreGatewayRequest(gateway_id=gateway_id)))
 
         if result.success:
             echo_success("Gateway deleted successfully")
@@ -183,8 +325,8 @@ def get_gateway(
         agentarts gateway get 123
     """
     try:
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.get_gateway(gateway_id=gateway_id)
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.show_core_gateway(ShowCoreGatewayRequest(gateway_id=gateway_id)))
 
         if result.success:
             echo_success("Gateway details:")
@@ -237,8 +379,7 @@ def list_gateways(
         tag_key_matches_list = tag_key_matches.split(",") if tag_key_matches else None
         tag_value_matches_list = tag_value_matches.split(",") if tag_value_matches else None
 
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.list_gateways(
+        request = ListCoreGatewaysRequest(
             name=name,
             status=status,
             gateway_id=gateway_id,
@@ -249,6 +390,8 @@ def list_gateways(
             limit=limit,
             offset=offset,
         )
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.list_core_gateways(request))
 
         if result.success:
             echo_success(f"Total gateways: {result.data.get('total', 0)}")
@@ -280,14 +423,24 @@ def create_gateway_target(
         target_config = _parse_json(target_configuration)
         credential_config = _parse_json(credential_provider_configuration)
 
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.create_gateway_target(
-            gateway_id=gateway_id,
+        # Set default name if not provided
+        if name is None:
+            name = f"target-{generate_random_string(8)}"
+
+        # Set default credential provider configuration if not provided
+        if credential_config is None:
+            credential_config = {"credential_provider_type": "none"}
+
+        body = CreateCoreGatewayTargetRequestBody(
             name=name,
             description=description,
             target_configuration=target_config,
             credential_provider_configuration=credential_config,
         )
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.create_core_gateway_target(
+            CreateCoreGatewayTargetRequest(gateway_id=gateway_id, body=body)
+        ))
 
         if result.success:
             echo_success("Target created successfully:")
@@ -320,15 +473,32 @@ def update_gateway_target(
         target_config = _parse_json(target_configuration)
         credential_config = _parse_json(credential_provider_configuration)
 
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.update_gateway_target(
-            gateway_id=gateway_id,
-            target_id=target_id,
+        # Validate that not all optional parameters are None
+        if all(param is None for param in [
+            name,
+            description,
+            target_config,
+            credential_config
+        ]):
+            updateable_fields = [
+                "name",
+                "description",
+                "target_configuration",
+                "credential_provider_configuration"
+            ]
+            msg = f"At least one parameter must be provided for update. Available fields: {', '.join(updateable_fields)}"
+            raise ValueError(msg)
+
+        body = UpdateCoreGatewayTargetRequestBody(
             name=name,
             description=description,
             target_configuration=target_config,
             credential_provider_configuration=credential_config,
         )
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.update_core_gateway_target(
+            UpdateCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id, body=body)
+        ))
 
         if result.success:
             echo_success("Target updated successfully:")
@@ -359,11 +529,10 @@ def delete_gateway_target(
             echo_success("Deletion cancelled")
             return
 
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.delete_gateway_target(
-            gateway_id=gateway_id,
-            target_id=target_id,
-        )
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.delete_core_gateway_target(
+            DeleteCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id)
+        ))
 
         if result.success:
             echo_success("Target deleted successfully")
@@ -386,11 +555,10 @@ def get_gateway_target(
         agentarts gateway get-target 123 456
     """
     try:
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.get_gateway_target(
-            gateway_id=gateway_id,
-            target_id=target_id,
-        )
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.show_core_gateway_target(
+            ShowCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id)
+        ))
 
         if result.success:
             echo_success("Target details:")
@@ -433,12 +601,9 @@ def list_gateway_targets(
             msg = "Limit must be less than or equal to 100"
             raise ValueError(msg)
 
-        client = _get_gateway_client(verify_ssl=not skip_ssl_verification)
-        result = client.list_gateway_targets(
-            gateway_id=gateway_id,
-            limit=limit,
-            offset=offset,
-        )
+        request = ListCoreGatewayTargetsRequest(gateway_id=gateway_id, limit=limit, offset=offset)
+        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
+        result = _call(lambda: api.list_core_gateway_targets(request))
 
         if result.success:
             echo_success(f"Total targets: {result.data.get('total', 0)}")

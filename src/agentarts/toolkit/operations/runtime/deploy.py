@@ -7,7 +7,6 @@ from typing import Any
 from rich.console import Console
 from rich.panel import Panel
 
-from agentarts.sdk.service.runtime_client import RuntimeClient
 from agentarts.sdk.service.swr_client import SWRClient
 from agentarts.sdk.utils.constant import get_region
 from agentarts.toolkit.operations.runtime.config import (
@@ -50,7 +49,7 @@ def _build_java_artifact(name: str) -> bool:
     import sys
 
     mvn = "mvn.cmd" if sys.platform == "win32" else "mvn"
-    console.print(f"[bold cyan]Building Java artifact (mvn package)...[/bold cyan]")
+    console.print("[bold cyan]Building Java artifact (mvn package)...[/bold cyan]")
     try:
         result = subprocess.run(
             [mvn, "-q", "-B", "-DskipTests", "package"],
@@ -84,7 +83,11 @@ def create_agentarts_runtime(
     verify_ssl: bool | str = True,
 ) -> dict[str, Any] | None:
     """
-    Create or update AgentArts runtime using RuntimeClient.
+    Create or update AgentArts runtime via the raw control-plane channel.
+
+    Uses ``ControlPlaneClient`` (generated ``create_core_runtime`` /
+    ``update_core_runtime``); supplement classes carry the fields the generated
+    models do not declare yet.
 
     Args:
         agent_name: Agent name
@@ -99,11 +102,26 @@ def create_agentarts_runtime(
     console.print(f"[bold cyan]Creating AgentArts runtime: [cyan]{agent_name}[/cyan]...")
 
     try:
-        from agentarts.sdk.utils.constant import get_control_plane_endpoint
+        from huaweicloudsdkagentarts.v1 import (
+            AgentArtsClient,
+            CreateCoreRuntimeRequest,
+            CreateCoreRuntimeRequestBody,
+            ListCoreRuntimesRequest,
+            UpdateCoreRuntimeRequest,
+        )
+        from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
 
-        endpoint = get_control_plane_endpoint(region)
+        from agentarts.sdk.service import ControlPlaneClient
+        from agentarts.sdk.service.control_plane_supplement import (
+            CreateCoreRuntimeInvokeConfigSupplement,
+            CreateCoreRuntimeResponseSupplement,
+            UpdateCoreRunInvokeConfigSupplement,
+            UpdateCoreRuntimeRequestBodySupplement,
+            UpdateCoreRuntimeResponseSupplement,
+        )
 
-        client = RuntimeClient(control_endpoint=endpoint, verify_ssl=verify_ssl)
+        control = ControlPlaneClient(region, verify_ssl=verify_ssl)
+        api = control.sync_client
 
         artifact_source_config = None
         invoke_config = {}
@@ -192,23 +210,68 @@ def create_agentarts_runtime(
 
         agent_description = description or f"Agent created by AgentArts SDK Toolkit, deployed from {swr_image}"
 
-        agent = client.create_or_update_agent(
-            agent_name=agent_name,
-            description=agent_description,
-            artifact_source_config=artifact_source_config,
-            invoke_config=invoke_config,
-            network_config=network_config,
-            identity_config=identity_config,
-            observability_config=observability_config,
-            storage_config=storage_config,
-            lifecycle_config=lifecycle_config,
-            env_vars=env_vars,
-            tags_config=tags_config,
-            execution_agency_name=execution_agency_name,
-            agent_gateway_id=agent_gateway_id,
-            arch=arch,
+        # Same upsert decision as the previous implementation: exact-name lookup
+        # first, update when the runtime exists, create otherwise.
+        listing = api.list_core_runtimes(
+            ListCoreRuntimesRequest(name=agent_name, match_type="EXACT")
         )
+        existing = next((item for item in (listing.items or []) if item.name == agent_name), None)
 
+        # Bind the config dicts with the upstream binder; supplement classes
+        # carry the fields the generated models do not declare yet.
+        artifact_source = api._deserialize(artifact_source_config, "CoreRunArtifactSource")
+        network = api._deserialize(network_config, "CoreRunOutboundNetwork") if network_config else None
+        observability = api._deserialize(observability_config, "CoreRunObservability") if observability_config else None
+        storage = api._deserialize(storage_config, "CoreRunStorageConfig") if storage_config else None
+        lifecycle = api._deserialize(lifecycle_config, "CoreRunLifecycleConfig") if lifecycle_config else None
+        environment_variables = api._deserialize(env_vars, "list[CoreRunEnvironmentVariable]") if env_vars is not None else None
+        tags = api._deserialize(tags_config, "list[CoreRunTagItem]") if tags_config is not None else None
+
+        if existing is not None:
+            invoke_update = api._deserialize(invoke_config, UpdateCoreRunInvokeConfigSupplement)
+            body = UpdateCoreRuntimeRequestBodySupplement(
+                description=agent_description,
+                artifact_source=artifact_source,
+                environment_variables=environment_variables,
+                invoke_config=invoke_update,
+                observability=observability,
+                storage_config=storage,
+                tags=tags,
+                execution_agency_name=execution_agency_name,
+                lifecycle_config=lifecycle,
+                network_config=network,
+                agent_gateway_id=agent_gateway_id,
+                arch=arch,
+            )
+            request = UpdateCoreRuntimeRequest(runtime_id=existing.id, body=body)
+            http_info = AgentArtsClient._update_core_runtime_http_info(request)
+            http_info["response_type"] = UpdateCoreRuntimeResponseSupplement
+            response = api._call_api(**http_info)
+        else:
+            identity = api._deserialize(identity_config, "CoreRunIdentityCreateReqBody") if identity_config else None
+            invoke_create = api._deserialize(invoke_config, CreateCoreRuntimeInvokeConfigSupplement)
+            body = CreateCoreRuntimeRequestBody(
+                name=agent_name,
+                description=agent_description,
+                artifact_source=artifact_source,
+                environment_variables=environment_variables,
+                identity_configuration=identity,
+                execution_agency_name=execution_agency_name,
+                network_config=network,
+                agent_gateway_id=agent_gateway_id,
+                invoke_config=invoke_create,
+                observability=observability,
+                storage_config=storage,
+                tags=tags,
+                arch=arch,
+                lifecycle_config=lifecycle,
+            )
+            request = CreateCoreRuntimeRequest(body=body)
+            http_info = AgentArtsClient._create_core_runtime_http_info(request)
+            http_info["response_type"] = CreateCoreRuntimeResponseSupplement
+            response = api._call_api(**http_info)
+
+        agent = sanitize_for_serialization(response)
         agent_id = agent.get("id")
         latest_version = agent.get("latest_version")
 

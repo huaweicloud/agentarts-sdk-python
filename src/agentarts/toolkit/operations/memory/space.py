@@ -1,38 +1,64 @@
-"""Space operations - CRUD for Memory Space."""
+"""Space operations - CRUD for Memory Space (management plane).
+
+All control-plane (AK/SK) space calls route through ``ControlPlaneClient`` (the
+generated ``AgentArtsClient``): ``create_core_space_api_key`` + ``create_core_space``,
+``show_core_space``, ``list_core_spaces``, ``update_core_space``, ``delete_core_space``.
+Data-plane memory operations (API-Key auth) are NOT handled here and are left on
+the existing ``MemoryClient`` data plane.
+
+Generated space create/show/update responses expose the space via ``.body``
+(a ``CoreSpace``); the upstream binder maps a flat payload onto ``body`` too, so
+reading ``response.body`` reproduces the legacy flat ``SpaceInfo`` parsing. The
+request bodies declare every field the legacy client sent; nested user JSON
+(network_access, customized strategies, tags) is assigned as-is and the upstream
+serializer passes it through unchanged. No supplement classes are required.
+"""
 
 import logging
 from typing import Any
 
-from agentarts.sdk.memory import (
-    MemoryClient,
-    SpaceInfo,
+from huaweicloudsdkagentarts.v1 import (
+    CreateCoreSpaceApiKeyRequest,
+    CreateCoreSpaceRequest,
+    CreateCoreSpaceRequestBody,
+    DeleteCoreSpaceRequest,
+    ListCoreSpacesRequest,
+    ShowCoreSpaceRequest,
+    UpdateCoreSpaceRequest,
+    UpdateCoreSpaceRequestBody,
 )
+from huaweicloudsdkcore.exceptions.exceptions import SdkException, ServiceResponseException
+from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
+
+from agentarts.sdk.memory import SpaceInfo
+from agentarts.sdk.service.http_client import MemoryAPIException
 
 from .models import SpaceListResult, SpaceResult
 
 logger = logging.getLogger(__name__)
 
 
-def _get_client(region: str | None = None, verify_ssl: bool | str = True) -> MemoryClient:
-    """Get MemoryClient instance.
+def _control(region: str | None, verify_ssl: bool | str):
+    """Build the generated control-plane client (AK/SK credential chain)."""
+    from agentarts.sdk.service import ControlPlaneClient
 
-    Uses Huawei Cloud SDK Core credential provider chain (AK/SK).
-    Credentials can be provided via:
-    - Environment variables: HUAWEICLOUD_SDK_AK, HUAWEICLOUD_SDK_SK
-    - Configuration file
-    - Metadata service
+    return ControlPlaneClient(region, verify_ssl=verify_ssl).sync_client
 
-    Args:
-        region: Region name (optional, defaults to cn-north-4)
-        verify_ssl: SSL verification setting (default: True)
 
-    Returns:
-        MemoryClient instance
+def _invoke(call):
+    """Run a generated-client call, adapting errors to the legacy MemoryAPIException.
+
+    The legacy ``MemoryHttpService`` raised ``MemoryAPIException`` whose ``str`` is
+    ``[error_code] HTTP status: error_msg``; the operations surface that string as
+    ``SpaceResult.error``. Wrapping the generated SDK exceptions the same way keeps
+    the user-facing error text identical.
     """
-    kwargs = {"verify_ssl": verify_ssl}
-    if region:
-        kwargs["region_name"] = region
-    return MemoryClient(**kwargs)
+    try:
+        return call()
+    except ServiceResponseException as e:
+        raise MemoryAPIException(e.status_code, e.error_code, e.error_msg) from e
+    except SdkException as e:
+        raise MemoryAPIException(0, "NETWORK_ERROR", str(e)) from e
 
 
 def _space_info_to_dict(space: SpaceInfo) -> dict[str, Any]:
@@ -56,6 +82,11 @@ def _space_info_to_dict(space: SpaceInfo) -> dict[str, Any]:
         "public_access": space.public_access,
         "private_access": space.private_access,
     }
+
+
+def _body_to_space_info(body) -> SpaceInfo:
+    """Map a generated CoreSpace response body to the legacy SpaceInfo."""
+    return SpaceInfo.from_dict(sanitize_for_serialization(body) if body is not None else {})
 
 
 def create_space(
@@ -103,10 +134,23 @@ def create_space(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        client = _get_client(region=region, verify_ssl=verify_ssl)
+        api = _control(region, verify_ssl)
 
-        # 使用关键字参数调用 create_space（适配新 API）
-        space = client.create_space(
+        # The legacy control plane mints an API Key first, then binds it to the
+        # space via api_key_id; the plaintext key is returned only once.
+        key_resp = _invoke(lambda: api.create_core_space_api_key(CreateCoreSpaceApiKeyRequest()))
+        api_key_id = key_resp.id
+        api_key = key_resp.api_key
+
+        network_access: dict[str, Any] = {"public_access_enable": public_access_enable}
+        if private_vpc_id is not None and private_subnet_id is not None:
+            network_access["private_access_config"] = {
+                "enable": True,
+                "vpc_id": private_vpc_id,
+                "subnet_id": private_subnet_id,
+            }
+
+        body = CreateCoreSpaceRequestBody(
             name=name,
             message_ttl_hours=message_ttl_hours,
             description=description,
@@ -116,10 +160,16 @@ def create_space(
             memory_strategies_builtin=memory_strategies_builtin,
             memory_strategies_customized=memory_strategies_customized,
             tags=tags,
-            public_access_enable=public_access_enable,
-            private_vpc_id=private_vpc_id,
-            private_subnet_id=private_subnet_id,
+            network_access=network_access,
+            api_key_id=api_key_id,
         )
+        request = CreateCoreSpaceRequest(body=body)
+        response = _invoke(lambda: api.create_core_space(request))
+
+        space = _body_to_space_info(response.body)
+        # Preserve the legacy injection of the plaintext key and its id.
+        space.api_key = api_key
+        space.api_key_id = api_key_id
 
         space_id = space.id
         space_dict = _space_info_to_dict(space)
@@ -155,9 +205,9 @@ def get_space(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        client = _get_client(region=region, verify_ssl=verify_ssl)
-        space = client.get_space(space_id)
-        space_dict = _space_info_to_dict(space)
+        api = _control(region, verify_ssl)
+        response = _invoke(lambda: api.show_core_space(ShowCoreSpaceRequest(space_id=space_id)))
+        space_dict = _space_info_to_dict(_body_to_space_info(response.body))
 
         logger.info(f"Retrieved space: {space_id}")
         return SpaceResult(
@@ -193,12 +243,14 @@ def list_spaces(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        client = _get_client(region=region, verify_ssl=verify_ssl)
-        result = client.list_spaces(limit=limit, offset=offset)
+        api = _control(region, verify_ssl)
+        response = _invoke(lambda: api.list_core_spaces(ListCoreSpacesRequest(limit=limit, offset=offset)))
 
-        # 转换为字典列表以保持向后兼容
-        spaces = [_space_info_to_dict(space) for space in result.items]
-        total = result.total
+        spaces = [
+            _space_info_to_dict(SpaceInfo.from_dict(sanitize_for_serialization(item)))
+            for item in (response.spaces or [])
+        ]
+        total = response.total if response.total is not None else 0
 
         logger.info(f"Listed {len(spaces)} spaces")
         return SpaceListResult(
@@ -251,11 +303,9 @@ def update_space(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        client = _get_client(region=region, verify_ssl=verify_ssl)
+        api = _control(region, verify_ssl)
 
-        # 使用关键字参数调用 update_space（适配新 API）
-        space = client.update_space(
-            space_id=space_id,
+        body = UpdateCoreSpaceRequestBody(
             name=name,
             description=description,
             message_ttl_hours=message_ttl_hours,
@@ -266,8 +316,9 @@ def update_space(
             memory_strategies_builtin=memory_strategies_builtin,
             tags=tags,
         )
-
-        space_dict = _space_info_to_dict(space)
+        request = UpdateCoreSpaceRequest(space_id=space_id, body=body)
+        response = _invoke(lambda: api.update_core_space(request))
+        space_dict = _space_info_to_dict(_body_to_space_info(response.body))
 
         logger.info(f"Space updated successfully: {space_id}")
         return SpaceResult(
@@ -301,8 +352,8 @@ def delete_space(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        client = _get_client(region=region, verify_ssl=verify_ssl)
-        client.delete_space(space_id)
+        api = _control(region, verify_ssl)
+        _invoke(lambda: api.delete_core_space(DeleteCoreSpaceRequest(space_id=space_id)))
 
         logger.info(f"Space deleted successfully: {space_id}")
         return SpaceResult(

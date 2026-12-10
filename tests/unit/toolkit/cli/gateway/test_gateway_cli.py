@@ -1,691 +1,804 @@
-"""
-Unit tests for Gateway CLI commands
+"""Gateway CLI commands after migrating the management plane to the raw
+control-plane channel.
+
+The generated client is faked, so no network access occurs. Assertions cover the
+exact user-facing text (success lines, ``Total ...`` counts, JSON body including
+key order, service-error and transport-error wording) and the exit behaviour,
+which must stay identical to the pre-migration CLI. The legacy high-level
+``GatewayClient`` is not involved here and is left untouched.
 """
 
 import importlib
-from unittest.mock import Mock, patch
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
+from huaweicloudsdkagentarts.v1 import (
+    CoreGatewaySummary,
+    CoreGatewayTarget,
+    CoreGatewayTargetSummary,
+    CreateCoreGatewayResponse,
+    CreateCoreGatewayTargetResponse,
+    DeleteCoreGatewayResponse,
+    DeleteCoreGatewayTargetResponse,
+    ListCoreGatewaysResponse,
+    ListCoreGatewayTargetsResponse,
+    ShowCoreGatewayResponse,
+    ShowCoreGatewayTargetResponse,
+    UpdateCoreGatewayResponse,
+    UpdateCoreGatewayTargetResponse,
+)
+from huaweicloudsdkcore.exceptions.exceptions import (
+    ConnectionException,
+    SdkError,
+    ServiceResponseException,
+)
+from typer.testing import CliRunner
 
 gateway_module = importlib.import_module("agentarts.toolkit.cli.gateway.gateway")
 
-from agentarts.toolkit.cli.gateway.gateway import _format_output, _parse_json
-
-
-class TestGatewayCLI:
-    """Test Gateway CLI commands"""
-
-    def test_parse_json_valid(self):
-        """Test _parse_json with valid JSON"""
-        json_str = '{"key": "value"}'
-        result = _parse_json(json_str)
-        assert result == {"key": "value"}
-
-    def test_parse_json_invalid(self):
-        """Test _parse_json with invalid JSON"""
-        invalid_json = '{"key": "value"'
-        with pytest.raises(ValueError, match="Invalid JSON format"):
-            _parse_json(invalid_json)
-
-    def test_parse_json_empty(self):
-        """Test _parse_json with empty string"""
-        result = _parse_json("")
-        assert result is None
-
-    def test_parse_json_none(self):
-        """Test _parse_json with None"""
-        result = _parse_json(None)
-        assert result is None
-
-    def test_format_output_json(self):
-        """Test _format_output with JSON serializable data"""
-        data = {"key": "value"}
-        result = _format_output(data)
-        assert isinstance(result, str)
-        assert "key" in result
-        assert "value" in result
-
-    def test_format_output_non_json(self):
-        """Test _format_output with non-JSON serializable data"""
-        class NonSerializable:
-            def __str__(self):
-                return "NonSerializable object"
-
-        data = NonSerializable()
-        result = _format_output(data)
-        assert isinstance(result, str)
-        assert "NonSerializable object" in result
-
-    def test_create_gateway_command(self):
-        """Test create_gateway CLI command"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"gateway_id": "test-id", "name": "test-gateway"}
-            mock_instance.create_gateway.return_value = mock_result
+GW = "gw-1"
+TARGET = "t-1"
+NOT_FOUND = ServiceResponseException(
+    404, SdkError(error_code="AgentArts.02000100", error_msg="Resource not found.")
+)
+BAD_REQUEST = ServiceResponseException(
+    400, SdkError(error_code="AgentArts.02000001", error_msg="Bad request")
+)
+TRANSPORT = ConnectionException("HTTPSConnection(host='127.0.0.1', port=9): refused")
 
-            result = runner.invoke(gateway_module.gateway, ["create", "--name", "test-gateway"])
-
-            assert result.exit_code == 0
-            mock_instance.create_gateway.assert_called_once()
-
-    def test_create_gateway_command_with_json_configs(self):
-        """Test create_gateway CLI command with JSON configuration"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
-
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"gateway_id": "test-id"}
-            mock_instance.create_gateway.return_value = mock_result
 
-            result = runner.invoke(gateway_module.gateway, [
-                "create",
-                "--name", "test-gateway",
-                "--protocol-configuration", '{"mcp": {"search_configuration": {}}}'
-            ])
-
-            assert result.exit_code == 0
-            call_args = mock_instance.create_gateway.call_args
-            assert call_args[1]["protocol_configuration"] == {"mcp": {"search_configuration": {}}}
-
-    def test_create_gateway_command_invalid_json(self):
-        """Test create_gateway CLI command with invalid JSON"""
-        from typer.testing import CliRunner
-
-        runner = CliRunner()
+class FakeApi:
+    """Records generated-client calls; returns canned responses or raises."""
 
-        result = runner.invoke(gateway_module.gateway, [
-            "create",
-            "--name", "test-gateway",
-            "--protocol-configuration", '{"invalid json'
-        ])
+    def __init__(self, responses=None, error=None):
+        self.calls = []
+        self._responses = responses or {}
+        self._error = error
 
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
+    def __getattr__(self, name):
+        def _call(request):
+            self.calls.append((name, request))
+            if self._error is not None:
+                raise self._error
+            return self._responses.get(name)
+        return _call
 
-    def test_create_gateway_command_error_response(self):
-        """Test create_gateway CLI command with error response"""
-        from typer.testing import CliRunner
+    def request_for(self, name):
+        return next(req for meth, req in self.calls if meth == name)
 
-        runner = CliRunner()
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = False
-            mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-            mock_instance.create_gateway.return_value = mock_result
+class FakeIAM:
+    def __init__(self, error=None):
+        self.calls = []
+        self._error = error
 
-            result = runner.invoke(gateway_module.gateway, ["create", "--name", "test-gateway"])
+    def create_agency_with_policy(self, **kwargs):
+        self.calls.append(kwargs)
+        if self._error is not None:
+            raise self._error
 
-            assert result.exit_code == 0
-            assert "Error creating gateway" in result.output
 
-    def test_update_gateway_command(self):
-        """Test update_gateway CLI command"""
-        from typer.testing import CliRunner
+@pytest.fixture
+def harness(monkeypatch):
+    messages = []
+    monkeypatch.setattr(gateway_module, "echo_success", lambda m: messages.append(("success", m)))
+    monkeypatch.setattr(gateway_module, "echo_error", lambda m: messages.append(("error", m)))
+    monkeypatch.setattr(gateway_module, "echo_warning", lambda m: messages.append(("warning", m)))
 
-        runner = CliRunner()
+    iam = FakeIAM()
+    monkeypatch.setattr("agentarts.sdk.service.iam_client.IAMClient", lambda **k: iam)
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"gateway_id": "test-id"}
-            mock_instance.update_gateway.return_value = mock_result
+    ssl_args = []
 
-            result = runner.invoke(gateway_module.gateway, ["update", "test-id", "--description", "Updated"])
+    def install(api):
+        def factory(verify_ssl=True):
+            ssl_args.append(verify_ssl)
+            return api
+        monkeypatch.setattr(gateway_module, "_get_gateway_api", factory)
+        return api
 
-            assert result.exit_code == 0
-            mock_instance.update_gateway.assert_called_once()
+    return SimpleNamespace(
+        messages=messages, install=install, runner=CliRunner(), iam=iam, ssl_args=ssl_args
+    )
 
-    def test_delete_gateway_command_cancelled(self):
-        """Test delete_gateway CLI command when cancelled"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def run(harness, args, stdin=None):
+    result = harness.runner.invoke(gateway_module.gateway, args, input=stdin)
+    assert result.exit_code == 0, result.output
+    return result
 
-        result = runner.invoke(gateway_module.gateway, ["delete", "test-id"], input="n")
 
-        assert result.exit_code == 0
-        assert "Deletion cancelled" in result.output
+def texts(harness, kind):
+    return [m for k, m in harness.messages if k == kind]
 
-    def test_delete_gateway_command_confirmed(self):
-        """Test delete_gateway CLI command when confirmed"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_instance.delete_gateway.return_value = mock_result
 
-            result = runner.invoke(gateway_module.gateway, ["delete", "test-id"], input="y")
+def test_parse_json_valid():
+    assert gateway_module._parse_json('{"key": "value"}') == {"key": "value"}
 
-            assert result.exit_code == 0
-            mock_instance.delete_gateway.assert_called_once()
 
-    def test_get_gateway_command(self):
-        """Test get_gateway CLI command"""
-        from typer.testing import CliRunner
+def test_parse_json_invalid():
+    with pytest.raises(ValueError, match="Invalid JSON format"):
+        gateway_module._parse_json('{"key": "value"')
 
-        runner = CliRunner()
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"gateway_id": "test-id", "name": "test-gateway"}
-            mock_instance.get_gateway.return_value = mock_result
+def test_parse_json_empty():
+    assert gateway_module._parse_json("") is None
 
-            result = runner.invoke(gateway_module.gateway, ["get", "test-id"])
 
-            assert result.exit_code == 0
-            mock_instance.get_gateway.assert_called_once()
+def test_parse_json_none():
+    assert gateway_module._parse_json(None) is None
 
-    def test_list_gateways_command(self):
-        """Test list_gateways CLI command"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_format_output_json():
+    assert gateway_module._format_output({"key": "value"}) == '{\n  "key": "value"\n}'
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"total": 0, "gateways": []}
-            mock_instance.list_gateways.return_value = mock_result
 
-            result = runner.invoke(gateway_module.gateway, ["list"])
+def test_format_output_non_json():
+    class NonSerializable:
+        def __str__(self):
+            return "NonSerializable object"
 
-            assert result.exit_code == 0
-            mock_instance.list_gateways.assert_called_once()
+    assert gateway_module._format_output(NonSerializable()) == "NonSerializable object"
 
-    def test_list_gateways_command_with_filters(self):
-        """Test list_gateways CLI command with filters"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_format_output_keeps_key_order_indent_and_unicode():
+    data = {"z": 1, "a": "接入华为云", "nested": {"b": 2, "a": 1}}
+    assert gateway_module._format_output(data) == (
+        '{\n  "z": 1,\n  "a": "接入华为云",\n  "nested": {\n    "b": 2,\n    "a": 1\n  }\n}'
+    )
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"total": 1, "gateways": [{"name": "test"}]}
-            mock_instance.list_gateways.return_value = mock_result
 
-            result = runner.invoke(gateway_module.gateway, [
-                "list",
-                "--name", "test",
-                "--limit", "10",
-                "--offset", "0",
-                "--tag-key-exists", "key1,key2"
-            ])
+def test_handle_error_with_error_fields(harness):
+    result = SimpleNamespace(data={"error_code": "400", "error_msg": "Bad request"}, error=None)
+    gateway_module._handle_error("test operation", result)
+    assert harness.messages == [("error", "Error test operation (Code: 400): Bad request")]
 
-            assert result.exit_code == 0
-            call_args = mock_instance.list_gateways.call_args
-            assert call_args[1]["name"] == "test"
-            assert call_args[1]["limit"] == 10
-            assert call_args[1]["offset"] == 0
-            assert call_args[1]["tag_key_exists"] == ["key1", "key2"]
 
-    def test_list_gateways_command_invalid_offset(self):
-        """Test list_gateways CLI command with invalid offset"""
-        from typer.testing import CliRunner
+def test_handle_error_without_error_fields(harness):
+    result = SimpleNamespace(data={"message": "Unknown error"}, error="Connection failed")
+    gateway_module._handle_error("test operation", result)
+    assert harness.messages == [
+        ("error", 'Error test operation: {\n  "message": "Unknown error"\n}')
+    ]
 
-        runner = CliRunner()
 
-        result = runner.invoke(gateway_module.gateway, ["list", "--offset", "-1"])
+def test_handle_error_falls_back_to_error_text(harness):
+    result = SimpleNamespace(data=None, error="Request error: boom")
+    gateway_module._handle_error("listing gateways", result)
+    assert harness.messages == [("error", "Error listing gateways: Request error: boom")]
 
-        assert result.exit_code == 0
-        assert "Offset must be greater than or equal to 0" in result.output
 
-    def test_list_gateways_command_invalid_limit(self):
-        """Test list_gateways CLI command with invalid limit"""
-        from typer.testing import CliRunner
+def test_get_gateway_api_returns_generated_sync_client(monkeypatch):
+    api = object()
+    seen = {}
 
-        runner = CliRunner()
+    class FakeControl:
+        def __init__(self, *a, **k):
+            seen.update(k)
+            self.sync_client = api
 
-        result = runner.invoke(gateway_module.gateway, ["list", "--limit", "0"])
+    monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient", FakeControl)
+    assert gateway_module._get_gateway_api(verify_ssl=True) is api
+    assert seen == {"verify_ssl": True}
 
-        assert result.exit_code == 0
-        assert "Limit must be greater than 0" in result.output
 
-    def test_create_target_command(self):
-        """Test create_gateway_target CLI command"""
-        from typer.testing import CliRunner
+def test_get_gateway_api_skip_ssl(monkeypatch):
+    api = object()
+    seen = {}
 
-        runner = CliRunner()
+    class FakeControl:
+        def __init__(self, *a, **k):
+            seen.update(k)
+            self.sync_client = api
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"target_id": "test-target-id"}
-            mock_instance.create_gateway_target.return_value = mock_result
+    monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient", FakeControl)
+    assert gateway_module._get_gateway_api(verify_ssl=False) is api
+    assert seen == {"verify_ssl": False}
 
-            result = runner.invoke(gateway_module.gateway, [
-                "create-target",
-                "test-gateway-id",
-                "--target-configuration", '{"type": "http"}'
-            ])
 
-            assert result.exit_code == 0
-            mock_instance.create_gateway_target.assert_called_once()
+def test_call_success_serializes_generated_response():
+    response = ShowCoreGatewayResponse(gateway_id=GW, name="n")
+    result = gateway_module._call(lambda: response)
+    assert result.success is True
+    assert result.status_code == 200
+    assert result.data == {"gateway_id": GW, "name": "n"}
 
-    def test_update_target_command(self):
-        """Test update_gateway_target CLI command"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_call_none_response():
+    result = gateway_module._call(lambda: None)
+    assert result.success is True
+    assert result.data is None
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"target_id": "test-target-id"}
-            mock_instance.update_gateway_target.return_value = mock_result
 
-            result = runner.invoke(gateway_module.gateway, [
-                "update-target",
-                "test-gateway-id",
-                "test-target-id",
-                "--name", "updated-target"
-            ])
+def test_call_service_error_maps_code_and_msg():
+    def boom():
+        raise NOT_FOUND
 
-            assert result.exit_code == 0
-            mock_instance.update_gateway_target.assert_called_once()
+    result = gateway_module._call(boom)
+    assert result.success is False
+    assert result.status_code == 404
+    assert result.data == {"error_code": "AgentArts.02000100", "error_msg": "Resource not found."}
+    assert result.error == "Resource not found."
 
-    def test_delete_target_command_cancelled(self):
-        """Test delete_gateway_target CLI command when cancelled"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_call_transport_error_keeps_request_error_wording():
+    def boom():
+        raise TRANSPORT
 
-        result = runner.invoke(gateway_module.gateway, ["delete-target", "test-gateway-id", "test-target-id"], input="n")
+    result = gateway_module._call(boom)
+    assert result.success is False
+    assert result.status_code == 0
+    assert result.data is None
+    assert result.error == f"Request error: {TRANSPORT}"
 
-        assert result.exit_code == 0
-        assert "Deletion cancelled" in result.output
 
-    def test_delete_target_command_confirmed(self):
-        """Test delete_gateway_target CLI command when confirmed"""
-        from typer.testing import CliRunner
+# --------------------------------------------------------------------------- #
+# gateway create
+# --------------------------------------------------------------------------- #
 
-        runner = CliRunner()
+CREATE_OK = {"create_core_gateway": CreateCoreGatewayResponse(gateway_id=GW, name="n")}
+CREATE_JSON = '{\n  "gateway_id": "gw-1",\n  "name": "n"\n}'
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_instance.delete_gateway_target.return_value = mock_result
 
-            result = runner.invoke(gateway_module.gateway, ["delete-target", "test-gateway-id", "test-target-id"], input="y")
+def test_create_gateway_success(harness):
+    api = harness.install(FakeApi(CREATE_OK))
+    run(harness, ["create", "--name", "n", "--agency-name", "Agency"])
+    assert harness.messages == [("success", "Gateway created successfully:"), ("success", CREATE_JSON)]
+    assert api.calls[0][0] == "create_core_gateway"
 
-            assert result.exit_code == 0
-            mock_instance.delete_gateway_target.assert_called_once()
 
-    def test_get_target_command(self):
-        """Test get_gateway_target CLI command"""
-        from typer.testing import CliRunner
+def test_create_gateway_with_json_configs(harness):
+    api = harness.install(FakeApi(CREATE_OK))
+    run(harness, [
+        "create", "--name", "n", "--agency-name", "Agency",
+        "--protocol-configuration", '{"mcp": {"search_configuration": {}}}',
+    ])
+    body = api.request_for("create_core_gateway").body
+    assert body.protocol_configuration == {"mcp": {"search_configuration": {}}}
 
-        runner = CliRunner()
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"target_id": "test-target-id"}
-            mock_instance.get_gateway_target.return_value = mock_result
+def test_create_gateway_keeps_unknown_nested_user_keys(harness):
+    api = harness.install(FakeApi(CREATE_OK))
+    run(harness, [
+        "create", "--name", "n", "--agency-name", "Agency",
+        "--authorizer-configuration", '{"custom_jwt": {"jwks_uri": "https://x", "user_extra": 7}}',
+    ])
+    body = api.request_for("create_core_gateway").body
+    assert body.authorizer_configuration == {
+        "custom_jwt": {"jwks_uri": "https://x", "user_extra": 7}
+    }
 
-            result = runner.invoke(gateway_module.gateway, ["get-target", "test-gateway-id", "test-target-id"])
 
-            assert result.exit_code == 0
-            mock_instance.get_gateway_target.assert_called_once()
+def test_create_gateway_defaults_and_agency_bootstrap(harness):
+    api = harness.install(FakeApi(CREATE_OK))
+    run(harness, ["create"])
+    body = api.request_for("create_core_gateway").body
+    assert body.name.startswith("gateway-")
+    assert body.agency_name == "AgentArtsCoreGateway"
+    assert body.log_delivery_configuration == {"enabled": False}
+    assert body.outbound_network_configuration == {"network_mode": "public"}
+    assert body.protocol_type == "mcp"
+    assert body.authorizer_type == "iam"
+    assert harness.iam.calls[0]["agency_name"] == "AgentArtsCoreGateway"
+    assert harness.iam.calls[0]["policy_name"] == "AgentArtsCoreGatewayIdentityAgencyPolicy"
 
-    def test_list_targets_command(self):
-        """Test list_gateway_targets CLI command"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_create_gateway_agency_conflict_is_tolerated(harness, monkeypatch):
+    harness.install(FakeApi(CREATE_OK))
+    monkeypatch.setattr(
+        "agentarts.sdk.service.iam_client.IAMClient",
+        lambda **k: FakeIAM(RuntimeError("409 Conflict")),
+    )
+    run(harness, ["create", "--name", "n"])
+    assert texts(harness, "success")[0] == "Gateway created successfully:"
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_result = Mock()
-            mock_result.success = True
-            mock_result.data = {"total": 0, "targets": []}
-            mock_instance.list_gateway_targets.return_value = mock_result
 
-            result = runner.invoke(gateway_module.gateway, ["list-targets", "test-gateway-id"])
+def test_create_gateway_agency_failure_message(harness, monkeypatch):
+    harness.install(FakeApi(CREATE_OK))
+    monkeypatch.setattr(
+        "agentarts.sdk.service.iam_client.IAMClient",
+        lambda **k: FakeIAM(RuntimeError("403 Forbidden")),
+    )
+    run(harness, ["create", "--name", "n"])
+    assert harness.messages == [(
+        "error",
+        "Failed to create agency with policy. Please provide a valid agency_name parameter. "
+        "Error: 403 Forbidden",
+    )]
 
-            assert result.exit_code == 0
-            mock_instance.list_gateway_targets.assert_called_once()
 
-    def test_list_targets_command_invalid_offset(self):
-        """Test list_gateway_targets CLI command with invalid offset"""
-        from typer.testing import CliRunner
+def test_create_gateway_invalid_json(harness):
+    harness.install(FakeApi(CREATE_OK))
+    run(harness, ["create", "--name", "n", "--protocol-configuration", "{bad"])
+    assert harness.messages == [("error", "Invalid JSON format")]
 
-        runner = CliRunner()
 
-        result = runner.invoke(gateway_module.gateway, ["list-targets", "test-gateway-id", "--offset", "100001"])
+def test_create_gateway_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["create", "--name", "n", "--agency-name", "A"])
+    assert harness.messages == [
+        ("error", "Error creating gateway (Code: AgentArts.02000001): Bad request")
+    ]
 
-        assert result.exit_code == 0
-        assert "Offset must be less than or equal to 100000" in result.output
 
-    def test_list_targets_command_invalid_limit(self):
-        """Test list_gateway_targets CLI command with invalid limit"""
-        from typer.testing import CliRunner
+def test_create_gateway_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["create", "--name", "n", "--agency-name", "A"])
+    assert harness.messages == [("error", f"Error creating gateway: Request error: {TRANSPORT}")]
 
-        runner = CliRunner()
 
-        result = runner.invoke(gateway_module.gateway, ["list-targets", "test-gateway-id", "--limit", "101"])
+def test_create_gateway_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["create", "--name", "n", "--agency-name", "A"])
+    assert harness.messages == [("error", "Unexpected error: boom")]
 
-        assert result.exit_code == 0
-        assert "Limit must be less than or equal to 100" in result.output
 
-    def test_handle_error_with_error_fields(self):
-        """Test _handle_error with error_code and error_msg fields"""
-        mock_result = Mock()
-        mock_result.data = {"error_code": "400", "error_msg": "Bad request"}
-        mock_result.error = None
+def test_create_gateway_skip_ssl_verification(harness):
+    harness.install(FakeApi(CREATE_OK))
+    run(harness, ["create", "--name", "n", "--agency-name", "A", "--skip-ssl-verification"])
+    assert harness.ssl_args == [False]
 
-        with patch.object(gateway_module, "echo_error") as mock_echo_error:
-            gateway_module._handle_error("test operation", mock_result)
 
-            mock_echo_error.assert_called()
-            call_args = mock_echo_error.call_args[0][0]
-            assert "Error test operation" in call_args
-            assert "400" in call_args
-            assert "Bad request" in call_args
+# --------------------------------------------------------------------------- #
+# gateway update
+# --------------------------------------------------------------------------- #
 
-    def test_handle_error_without_error_fields(self):
-        """Test _handle_error without error_code and error_msg fields"""
-        mock_result = Mock()
-        mock_result.data = {"message": "Unknown error"}
-        mock_result.error = "Connection failed"
+UPDATE_OK = {"update_core_gateway": UpdateCoreGatewayResponse(gateway_id=GW, name="n")}
+UPDATE_FIELDS = (
+    "At least one parameter must be provided for update. Available fields: "
+    "description, protocol_configuration, log_delivery_configuration, tags"
+)
 
-        with patch.object(gateway_module, "echo_error") as mock_echo_error:
-            gateway_module._handle_error("test operation", mock_result)
 
-            mock_echo_error.assert_called()
-            call_args = mock_echo_error.call_args[0][0]
-            assert "Error test operation" in call_args
+def test_update_gateway_success(harness):
+    api = harness.install(FakeApi(UPDATE_OK))
+    run(harness, ["update", GW, "--description", "Updated"])
+    assert harness.messages == [("success", "Gateway updated successfully:"), ("success", CREATE_JSON)]
+    request = api.request_for("update_core_gateway")
+    assert request.gateway_id == GW
+    assert request.body.description == "Updated"
 
-    def test_get_gateway_client(self):
-        """Test _get_gateway_client function"""
-        import agentarts.sdk.gateway as gateway_sdk_module
 
-        with patch.object(gateway_sdk_module, "GatewayClient") as mock_client_class:
-            mock_instance = Mock()
-            mock_client_class.return_value = mock_instance
+def test_update_gateway_no_params(harness):
+    api = harness.install(FakeApi(UPDATE_OK))
+    run(harness, ["update", GW])
+    assert harness.messages == [("error", UPDATE_FIELDS)]
+    assert api.calls == []
 
-            result = gateway_module._get_gateway_client(verify_ssl=True)
 
-            assert result == mock_instance
-            mock_client_class.assert_called_once_with(verify_ssl=True)
+def test_update_gateway_invalid_json(harness):
+    harness.install(FakeApi(UPDATE_OK))
+    run(harness, ["update", GW, "--protocol-configuration", "{bad"])
+    assert harness.messages == [("error", "Invalid JSON format")]
 
-    def test_get_gateway_client_skip_ssl(self):
-        """Test _get_gateway_client with SSL verification skipped"""
-        import agentarts.sdk.gateway as gateway_sdk_module
 
-        with patch.object(gateway_sdk_module, "GatewayClient") as mock_client_class:
-            mock_instance = Mock()
-            mock_client_class.return_value = mock_instance
+def test_update_gateway_service_error(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["update", GW, "--description", "d"])
+    assert harness.messages == [
+        ("error", "Error updating gateway (Code: AgentArts.02000100): Resource not found.")
+    ]
 
-            result = gateway_module._get_gateway_client(verify_ssl=False)
 
-            assert result == mock_instance
-            mock_client_class.assert_called_once_with(verify_ssl=False)
+def test_update_gateway_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["update", GW, "--description", "d"])
+    assert harness.messages == [("error", f"Error updating gateway: Request error: {TRANSPORT}")]
 
-    def test_create_gateway_command_unexpected_error(self):
-        """Test create_gateway CLI command with unexpected error"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_update_gateway_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["update", GW, "--description", "d"])
+    assert harness.messages == [("error", "Unexpected error: boom")]
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.create_gateway.side_effect = Exception("Unexpected error")
 
-            result = runner.invoke(gateway_module.gateway, ["create", "--name", "test-gateway"])
+# --------------------------------------------------------------------------- #
+# gateway delete / get
+# --------------------------------------------------------------------------- #
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
 
-    def test_update_gateway_command_unexpected_error(self):
-        """Test update_gateway CLI command with unexpected error"""
-        from typer.testing import CliRunner
+def test_delete_gateway_cancelled(harness):
+    api = harness.install(FakeApi({"delete_core_gateway": DeleteCoreGatewayResponse()}))
+    run(harness, ["delete", GW], stdin="n\n")
+    assert harness.messages == [
+        ("warning", f"Are you sure you want to delete gateway {GW}? This action cannot be undone."),
+        ("success", "Deletion cancelled"),
+    ]
+    assert api.calls == []
 
-        runner = CliRunner()
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.update_gateway.side_effect = Exception("Unexpected error")
+def test_delete_gateway_confirmed(harness):
+    api = harness.install(FakeApi({"delete_core_gateway": DeleteCoreGatewayResponse()}))
+    run(harness, ["delete", GW], stdin="y\n")
+    assert texts(harness, "success") == ["Gateway deleted successfully"]
+    assert api.request_for("delete_core_gateway").gateway_id == GW
 
-            result = runner.invoke(gateway_module.gateway, ["update", "test-id", "--description", "Updated"])
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
+def test_delete_gateway_not_found(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["delete", GW], stdin="y\n")
+    assert texts(harness, "error") == [
+        "Error deleting gateway (Code: AgentArts.02000100): Resource not found."
+    ]
 
-    def test_update_gateway_command_value_error(self):
-        """Test update_gateway CLI command with ValueError"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_delete_gateway_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["delete", GW], stdin="y\n")
+    assert texts(harness, "error") == [f"Error deleting gateway: Request error: {TRANSPORT}"]
 
-        result = runner.invoke(gateway_module.gateway, [
-            "update", "test-id",
-            "--protocol-configuration", '{"invalid json'
-        ])
 
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
+def test_delete_gateway_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["delete", GW], stdin="y\n")
+    assert texts(harness, "error") == ["Unexpected error: boom"]
 
-    def test_delete_gateway_command_unexpected_error(self):
-        """Test delete_gateway CLI command with unexpected error"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_get_gateway_success(harness):
+    api = harness.install(FakeApi({"show_core_gateway": ShowCoreGatewayResponse(gateway_id=GW, name="n")}))
+    run(harness, ["get", GW])
+    assert harness.messages == [("success", "Gateway details:"), ("success", CREATE_JSON)]
+    assert api.request_for("show_core_gateway").gateway_id == GW
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.delete_gateway.side_effect = Exception("Unexpected error")
 
-            result = runner.invoke(gateway_module.gateway, ["delete", "test-id"], input="y")
+def test_get_gateway_not_found(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["get", GW])
+    assert harness.messages == [
+        ("error", "Error getting gateway (Code: AgentArts.02000100): Resource not found.")
+    ]
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
 
-    def test_get_gateway_command_unexpected_error(self):
-        """Test get_gateway CLI command with unexpected error"""
-        from typer.testing import CliRunner
+def test_get_gateway_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["get", GW])
+    assert harness.messages == [("error", f"Error getting gateway: Request error: {TRANSPORT}")]
 
-        runner = CliRunner()
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.get_gateway.side_effect = Exception("Unexpected error")
+def test_get_gateway_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["get", GW])
+    assert harness.messages == [("error", "Unexpected error: boom")]
 
-            result = runner.invoke(gateway_module.gateway, ["get", "test-id"])
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
+# --------------------------------------------------------------------------- #
+# gateway list
+# --------------------------------------------------------------------------- #
+
+LIST_JSON = (
+    '[\n  {\n    "gateway_id": "gw-1",\n    "name": "n1"\n  },'
+    '\n  {\n    "gateway_id": "gw-2",\n    "name": "n2"\n  }\n]'
+)
 
-    def test_list_gateways_command_unexpected_error(self):
-        """Test list_gateways CLI command with unexpected error"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def _list_response():
+    return ListCoreGatewaysResponse(
+        total=2,
+        gateways=[
+            CoreGatewaySummary(gateway_id="gw-1", name="n1"),
+            CoreGatewaySummary(gateway_id="gw-2", name="n2"),
+        ],
+    )
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.list_gateways.side_effect = Exception("Unexpected error")
 
-            result = runner.invoke(gateway_module.gateway, ["list"])
+def test_list_gateways_success(harness):
+    api = harness.install(FakeApi({"list_core_gateways": _list_response()}))
+    run(harness, ["list"])
+    assert harness.messages == [
+        ("success", "Total gateways: 2"),
+        ("success", "Gateways:"),
+        ("success", LIST_JSON),
+    ]
+    assert api.calls[0][0] == "list_core_gateways"
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
 
-    def test_list_gateways_command_offset_greater_than_max(self):
-        """Test list_gateways CLI command with offset > 100000"""
-        from typer.testing import CliRunner
+def test_list_gateways_empty(harness):
+    harness.install(FakeApi({"list_core_gateways": ListCoreGatewaysResponse(total=0, gateways=[])}))
+    run(harness, ["list"])
+    assert harness.messages == [
+        ("success", "Total gateways: 0"), ("success", "Gateways:"), ("success", "[]"),
+    ]
 
-        runner = CliRunner()
 
-        result = runner.invoke(gateway_module.gateway, ["list", "--offset", "100001"])
+def test_list_gateways_defaults_and_filters(harness):
+    api = harness.install(FakeApi({"list_core_gateways": _list_response()}))
+    run(harness, [
+        "list", "--name", "test", "--status", "active", "--gateway-id", GW,
+        "--limit", "10", "--offset", "0",
+        "--tag-key-exists", "key1,key2", "--tag-key-matches", "k", "--tag-value-matches", "v",
+        "--tag-match-policy", "ALL",
+    ])
+    request = api.request_for("list_core_gateways")
+    assert request.name == "test"
+    assert request.status == "active"
+    assert request.gateway_id == GW
+    assert request.limit == 10
+    assert request.offset == 0
+    assert request.tag_key_exists == ["key1", "key2"]
+    assert request.tag_key_matches == ["k"]
+    assert request.tag_value_matches == ["v"]
+    assert request.tag_match_policy == "ALL"
 
-        assert result.exit_code == 0
-        assert "Offset must be less than or equal to 100000" in result.output
 
-    def test_list_gateways_command_limit_greater_than_max(self):
-        """Test list_gateways CLI command with limit > 100"""
-        from typer.testing import CliRunner
+def test_list_gateways_pagination_defaults(harness):
+    api = harness.install(FakeApi({"list_core_gateways": _list_response()}))
+    run(harness, ["list"])
+    request = api.request_for("list_core_gateways")
+    assert request.limit == 50
+    assert request.offset == 0
 
-        runner = CliRunner()
 
-        result = runner.invoke(gateway_module.gateway, ["list", "--limit", "101"])
+def test_list_gateways_datetime_and_unicode_rendering(harness):
+    stamp = datetime(2026, 12, 9, 10, 25, 23, 196272, tzinfo=timezone(timedelta(hours=8)))
+    response = ListCoreGatewaysResponse(
+        total=1,
+        gateways=[CoreGatewaySummary(gateway_id=GW, name="网关", created_at=stamp)],
+    )
+    harness.install(FakeApi({"list_core_gateways": response}))
+    run(harness, ["list"])
+    assert texts(harness, "success")[2] == (
+        '[\n  {\n    "gateway_id": "gw-1",\n    "name": "网关",'
+        '\n    "created_at": "2026-12-09T10:25:23.196272+08:00"\n  }\n]'
+    )
 
-        assert result.exit_code == 0
-        assert "Limit must be less than or equal to 100" in result.output
 
-    def test_create_target_command_unexpected_error(self):
-        """Test create_gateway_target CLI command with unexpected error"""
-        from typer.testing import CliRunner
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--offset", "-1"], "Offset must be greater than or equal to 0"),
+        (["--offset", "100001"], "Offset must be less than or equal to 100000"),
+        (["--limit", "0"], "Limit must be greater than 0"),
+        (["--limit", "101"], "Limit must be less than or equal to 100"),
+    ],
+)
+def test_list_gateways_validation_uses_unexpected_error_prefix(harness, args, message):
+    api = harness.install(FakeApi({"list_core_gateways": _list_response()}))
+    run(harness, ["list", *args])
+    assert harness.messages == [("error", f"Unexpected error: {message}")]
+    assert api.calls == []
 
-        runner = CliRunner()
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.create_gateway_target.side_effect = Exception("Unexpected error")
+def test_list_gateways_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["list"])
+    assert harness.messages == [
+        ("error", "Error listing gateways (Code: AgentArts.02000001): Bad request")
+    ]
 
-            result = runner.invoke(gateway_module.gateway, [
-                "create-target", "test-gateway-id",
-                "--target-configuration", '{"type": "http"}'
-            ])
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
+def test_list_gateways_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["list"])
+    assert harness.messages == [("error", f"Error listing gateways: Request error: {TRANSPORT}")]
 
-    def test_create_target_command_value_error(self):
-        """Test create_gateway_target CLI command with ValueError"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_list_gateways_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["list"])
+    assert harness.messages == [("error", "Unexpected error: boom")]
 
-        result = runner.invoke(gateway_module.gateway, [
-            "create-target", "test-gateway-id",
-            "--target-configuration", '{"invalid json'
-        ])
 
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
+# --------------------------------------------------------------------------- #
+# gateway targets
+# --------------------------------------------------------------------------- #
 
-    def test_update_target_command_unexpected_error(self):
-        """Test update_gateway_target CLI command with unexpected error"""
-        from typer.testing import CliRunner
+TARGET_JSON = '{\n  "target": {\n    "target_id": "t-1",\n    "name": "t"\n  }\n}'
+TARGET_LIST_JSON = '[\n  {\n    "target_id": "t-1",\n    "name": "t"\n  }\n]'
+TARGET_FIELDS = (
+    "At least one parameter must be provided for update. Available fields: "
+    "name, description, target_configuration, credential_provider_configuration"
+)
+TARGET_CONFIG = '{"type": "http"}'
 
-        runner = CliRunner()
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.update_gateway_target.side_effect = Exception("Unexpected error")
+def _target_response(cls):
+    return cls(target=CoreGatewayTarget(target_id=TARGET, name="t"))
 
-            result = runner.invoke(gateway_module.gateway, [
-                "update-target", "test-gateway-id", "test-target-id",
-                "--name", "updated-target"
-            ])
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
+def test_create_target_success(harness):
+    api = harness.install(FakeApi({
+        "create_core_gateway_target": _target_response(CreateCoreGatewayTargetResponse)
+    }))
+    run(harness, ["create-target", GW, "--target-configuration", TARGET_CONFIG])
+    assert harness.messages == [("success", "Target created successfully:"), ("success", TARGET_JSON)]
+    request = api.request_for("create_core_gateway_target")
+    assert request.gateway_id == GW
+    assert request.body.target_configuration == {"type": "http"}
 
-    def test_update_target_command_value_error(self):
-        """Test update_gateway_target CLI command with ValueError"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_create_target_defaults(harness):
+    api = harness.install(FakeApi({
+        "create_core_gateway_target": _target_response(CreateCoreGatewayTargetResponse)
+    }))
+    run(harness, ["create-target", GW, "--target-configuration", TARGET_CONFIG])
+    body = api.request_for("create_core_gateway_target").body
+    assert body.name.startswith("target-")
+    assert body.credential_provider_configuration == {"credential_provider_type": "none"}
 
-        result = runner.invoke(gateway_module.gateway, [
-            "update-target", "test-gateway-id", "test-target-id",
-            "--target-configuration", '{"invalid json'
-        ])
 
-        assert result.exit_code == 0
-        assert "Invalid JSON format" in result.output
+def test_create_target_invalid_json(harness):
+    harness.install(FakeApi())
+    run(harness, ["create-target", GW, "--target-configuration", "{bad"])
+    assert harness.messages == [("error", "Invalid JSON format")]
 
-    def test_delete_target_command_unexpected_error(self):
-        """Test delete_gateway_target CLI command with unexpected error"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_create_target_service_error(harness):
+    harness.install(FakeApi(error=BAD_REQUEST))
+    run(harness, ["create-target", GW, "--target-configuration", TARGET_CONFIG])
+    assert harness.messages == [
+        ("error", "Error creating target (Code: AgentArts.02000001): Bad request")
+    ]
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.delete_gateway_target.side_effect = Exception("Unexpected error")
 
-            result = runner.invoke(gateway_module.gateway, ["delete-target", "test-gateway-id", "test-target-id"], input="y")
+def test_create_target_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["create-target", GW, "--target-configuration", TARGET_CONFIG])
+    assert harness.messages == [("error", f"Error creating target: Request error: {TRANSPORT}")]
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
 
-    def test_get_target_command_unexpected_error(self):
-        """Test get_gateway_target CLI command with unexpected error"""
-        from typer.testing import CliRunner
+def test_create_target_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["create-target", GW, "--target-configuration", TARGET_CONFIG])
+    assert harness.messages == [("error", "Unexpected error: boom")]
 
-        runner = CliRunner()
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.get_gateway_target.side_effect = Exception("Unexpected error")
+def test_update_target_success(harness):
+    api = harness.install(FakeApi({
+        "update_core_gateway_target": _target_response(UpdateCoreGatewayTargetResponse)
+    }))
+    run(harness, ["update-target", GW, TARGET, "--name", "updated-target"])
+    assert harness.messages == [("success", "Target updated successfully:"), ("success", TARGET_JSON)]
+    request = api.request_for("update_core_gateway_target")
+    assert (request.gateway_id, request.target_id) == (GW, TARGET)
+    assert request.body.name == "updated-target"
 
-            result = runner.invoke(gateway_module.gateway, ["get-target", "test-gateway-id", "test-target-id"])
 
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
+def test_update_target_no_params(harness):
+    api = harness.install(FakeApi())
+    run(harness, ["update-target", GW, TARGET])
+    assert harness.messages == [("error", TARGET_FIELDS)]
+    assert api.calls == []
 
-    def test_list_targets_command_unexpected_error(self):
-        """Test list_gateway_targets CLI command with unexpected error"""
-        from typer.testing import CliRunner
 
-        runner = CliRunner()
+def test_update_target_invalid_json(harness):
+    harness.install(FakeApi())
+    run(harness, ["update-target", GW, TARGET, "--target-configuration", "{bad"])
+    assert harness.messages == [("error", "Invalid JSON format")]
 
-        with patch.object(gateway_module, "_get_gateway_client") as mock_client:
-            mock_instance = Mock()
-            mock_client.return_value = mock_instance
-            mock_instance.list_gateway_targets.side_effect = Exception("Unexpected error")
 
-            result = runner.invoke(gateway_module.gateway, ["list-targets", "test-gateway-id"])
-
-            assert result.exit_code == 0
-            assert "Unexpected error" in result.output
+def test_update_target_service_error(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["update-target", GW, TARGET, "--name", "x"])
+    assert harness.messages == [
+        ("error", "Error updating target (Code: AgentArts.02000100): Resource not found.")
+    ]
+
+
+def test_update_target_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["update-target", GW, TARGET, "--name", "x"])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_delete_target_cancelled(harness):
+    api = harness.install(FakeApi({"delete_core_gateway_target": DeleteCoreGatewayTargetResponse()}))
+    run(harness, ["delete-target", GW, TARGET], stdin="n\n")
+    assert harness.messages == [
+        ("warning", f"Are you sure you want to delete target {TARGET} from gateway {GW}? This action cannot be undone."),
+        ("success", "Deletion cancelled"),
+    ]
+    assert api.calls == []
+
+
+def test_delete_target_confirmed(harness):
+    api = harness.install(FakeApi({"delete_core_gateway_target": DeleteCoreGatewayTargetResponse()}))
+    run(harness, ["delete-target", GW, TARGET], stdin="y\n")
+    assert texts(harness, "success") == ["Target deleted successfully"]
+    request = api.request_for("delete_core_gateway_target")
+    assert (request.gateway_id, request.target_id) == (GW, TARGET)
+
+
+def test_delete_target_not_found(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["delete-target", GW, TARGET], stdin="y\n")
+    assert texts(harness, "error") == [
+        "Error deleting target (Code: AgentArts.02000100): Resource not found."
+    ]
+
+
+def test_delete_target_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["delete-target", GW, TARGET], stdin="y\n")
+    assert texts(harness, "error") == ["Unexpected error: boom"]
+
+
+def test_get_target_success(harness):
+    api = harness.install(FakeApi({
+        "show_core_gateway_target": _target_response(ShowCoreGatewayTargetResponse)
+    }))
+    run(harness, ["get-target", GW, TARGET])
+    assert harness.messages == [("success", "Target details:"), ("success", TARGET_JSON)]
+    request = api.request_for("show_core_gateway_target")
+    assert (request.gateway_id, request.target_id) == (GW, TARGET)
+
+
+def test_get_target_not_found(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["get-target", GW, TARGET])
+    assert harness.messages == [
+        ("error", "Error getting target (Code: AgentArts.02000100): Resource not found.")
+    ]
+
+
+def test_get_target_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["get-target", GW, TARGET])
+    assert harness.messages == [("error", "Unexpected error: boom")]
+
+
+def test_list_targets_success(harness):
+    api = harness.install(FakeApi({
+        "list_core_gateway_targets": ListCoreGatewayTargetsResponse(
+            total=1, targets=[CoreGatewayTargetSummary(target_id=TARGET, name="t")]
+        )
+    }))
+    run(harness, ["list-targets", GW])
+    assert harness.messages == [
+        ("success", "Total targets: 1"), ("success", "Targets:"), ("success", TARGET_LIST_JSON),
+    ]
+    request = api.request_for("list_core_gateway_targets")
+    assert request.gateway_id == GW
+    assert request.limit == 50
+    assert request.offset == 0
+
+
+def test_list_targets_empty(harness):
+    harness.install(FakeApi({
+        "list_core_gateway_targets": ListCoreGatewayTargetsResponse(total=0, targets=[])
+    }))
+    run(harness, ["list-targets", GW])
+    assert harness.messages == [
+        ("success", "Total targets: 0"), ("success", "Targets:"), ("success", "[]"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--offset", "-1"], "Offset must be greater than or equal to 0"),
+        (["--offset", "100001"], "Offset must be less than or equal to 100000"),
+        (["--limit", "0"], "Limit must be greater than 0"),
+        (["--limit", "101"], "Limit must be less than or equal to 100"),
+    ],
+)
+def test_list_targets_validation(harness, args, message):
+    api = harness.install(FakeApi())
+    run(harness, ["list-targets", GW, *args])
+    assert harness.messages == [("error", f"Unexpected error: {message}")]
+    assert api.calls == []
+
+
+def test_list_targets_service_error(harness):
+    harness.install(FakeApi(error=NOT_FOUND))
+    run(harness, ["list-targets", GW])
+    assert harness.messages == [
+        ("error", "Error listing targets (Code: AgentArts.02000100): Resource not found.")
+    ]
+
+
+def test_list_targets_transport_error(harness):
+    harness.install(FakeApi(error=TRANSPORT))
+    run(harness, ["list-targets", GW])
+    assert harness.messages == [("error", f"Error listing targets: Request error: {TRANSPORT}")]
+
+
+def test_list_targets_unexpected_error(harness):
+    harness.install(FakeApi(error=RuntimeError("boom")))
+    run(harness, ["list-targets", GW])
+    assert harness.messages == [("error", "Unexpected error: boom")]

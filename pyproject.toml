@@ -40,9 +40,11 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "huaweicloudsdkagentidentity>=3.1.0",
-    "huaweicloudsdkiam>=3.1.0",
-    "huaweicloudsdkswr>=3.1.0",
+    "huaweicloudsdkcore>=3.1.223",
+    "huaweicloudsdkagentarts>=3.1.223",
+    "huaweicloudsdkagentidentity>=3.1.223",
+    "huaweicloudsdkiam>=3.1.223",
+    "huaweicloudsdkswr>=3.1.223",
     "starlette>=0.46.2",
     "uvicorn[standard]>=0.24.0",
     "fastapi>=0.104.0",
@@ -224,6 +226,7 @@ module = [
     "milvus.*",
     "pymilvus.*",
     "huaweicloudsdkcore.*",
+    "huaweicloudsdkagentarts.*",
     "huaweicloudsdkmodelarts.*",
     "huaweicloudsdkiam.*",
 ]
