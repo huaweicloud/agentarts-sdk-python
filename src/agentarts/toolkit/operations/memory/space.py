@@ -31,6 +31,7 @@ from huaweicloudsdkcore.exceptions.exceptions import SdkException, ServiceRespon
 from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
 
 from agentarts.sdk.memory import SpaceInfo
+from agentarts.sdk.service.control_plane_client import log_failure
 from agentarts.sdk.service.http_client import MemoryAPIException
 
 from .models import SpaceListResult, SpaceResult
@@ -39,25 +40,28 @@ logger = logging.getLogger(__name__)
 
 
 def _control(region: str | None, verify_ssl: bool | str):
-    """Build the generated control-plane client (AK/SK credential chain)."""
+    """Build the ``ControlPlaneClient`` (AK/SK credential chain) for space calls."""
     from agentarts.sdk.service import ControlPlaneClient
 
-    return ControlPlaneClient(region, verify_ssl=verify_ssl).sync_client
+    return ControlPlaneClient(region, verify_ssl=verify_ssl)
 
 
-def _invoke(call):
+def _invoke(control, operation: str, call):
     """Run a generated-client call, adapting errors to the legacy MemoryAPIException.
 
     The legacy ``MemoryHttpService`` raised ``MemoryAPIException`` whose ``str`` is
     ``[error_code] HTTP status: error_msg``; the operations surface that string as
     ``SpaceResult.error``. Wrapping the generated SDK exceptions the same way keeps
-    the user-facing error text identical.
+    the user-facing error text identical. Each failure is logged through
+    ``log_failure`` with the generated method name before it is translated.
     """
     try:
         return call()
     except ServiceResponseException as e:
+        log_failure(control, operation, e)
         raise MemoryAPIException(e.status_code, e.error_code, e.error_msg) from e
     except SdkException as e:
+        log_failure(control, operation, e)
         raise MemoryAPIException(0, "NETWORK_ERROR", str(e)) from e
 
 
@@ -134,11 +138,16 @@ def create_space(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        api = _control(region, verify_ssl)
+        control = _control(region, verify_ssl)
+        api = control.sync_client
 
         # The legacy control plane mints an API Key first, then binds it to the
         # space via api_key_id; the plaintext key is returned only once.
-        key_resp = _invoke(lambda: api.create_core_space_api_key(CreateCoreSpaceApiKeyRequest()))
+        key_resp = _invoke(
+            control,
+            "create_core_space_api_key",
+            lambda: api.create_core_space_api_key(CreateCoreSpaceApiKeyRequest()),
+        )
         api_key_id = key_resp.id
         api_key = key_resp.api_key
 
@@ -164,7 +173,7 @@ def create_space(
             api_key_id=api_key_id,
         )
         request = CreateCoreSpaceRequest(body=body)
-        response = _invoke(lambda: api.create_core_space(request))
+        response = _invoke(control, "create_core_space", lambda: api.create_core_space(request))
 
         space = _body_to_space_info(response.body)
         # Preserve the legacy injection of the plaintext key and its id.
@@ -205,8 +214,13 @@ def get_space(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        api = _control(region, verify_ssl)
-        response = _invoke(lambda: api.show_core_space(ShowCoreSpaceRequest(space_id=space_id)))
+        control = _control(region, verify_ssl)
+        api = control.sync_client
+        response = _invoke(
+            control,
+            "show_core_space",
+            lambda: api.show_core_space(ShowCoreSpaceRequest(space_id=space_id)),
+        )
         space_dict = _space_info_to_dict(_body_to_space_info(response.body))
 
         logger.info(f"Retrieved space: {space_id}")
@@ -243,8 +257,13 @@ def list_spaces(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        api = _control(region, verify_ssl)
-        response = _invoke(lambda: api.list_core_spaces(ListCoreSpacesRequest(limit=limit, offset=offset)))
+        control = _control(region, verify_ssl)
+        api = control.sync_client
+        response = _invoke(
+            control,
+            "list_core_spaces",
+            lambda: api.list_core_spaces(ListCoreSpacesRequest(limit=limit, offset=offset)),
+        )
 
         spaces = [
             _space_info_to_dict(SpaceInfo.from_dict(sanitize_for_serialization(item)))
@@ -303,7 +322,8 @@ def update_space(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        api = _control(region, verify_ssl)
+        control = _control(region, verify_ssl)
+        api = control.sync_client
 
         body = UpdateCoreSpaceRequestBody(
             name=name,
@@ -317,7 +337,7 @@ def update_space(
             tags=tags,
         )
         request = UpdateCoreSpaceRequest(space_id=space_id, body=body)
-        response = _invoke(lambda: api.update_core_space(request))
+        response = _invoke(control, "update_core_space", lambda: api.update_core_space(request))
         space_dict = _space_info_to_dict(_body_to_space_info(response.body))
 
         logger.info(f"Space updated successfully: {space_id}")
@@ -352,8 +372,13 @@ def delete_space(
     """
     try:
         verify_ssl = not skip_ssl_verification
-        api = _control(region, verify_ssl)
-        _invoke(lambda: api.delete_core_space(DeleteCoreSpaceRequest(space_id=space_id)))
+        control = _control(region, verify_ssl)
+        api = control.sync_client
+        _invoke(
+            control,
+            "delete_core_space",
+            lambda: api.delete_core_space(DeleteCoreSpaceRequest(space_id=space_id)),
+        )
 
         logger.info(f"Space deleted successfully: {space_id}")
         return SpaceResult(

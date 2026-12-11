@@ -7,6 +7,7 @@ from typing import Any
 from rich.console import Console
 from rich.panel import Panel
 
+from agentarts.sdk.service.control_plane_client import log_failure
 from agentarts.sdk.service.swr_client import SWRClient
 from agentarts.sdk.utils.constant import get_region
 from agentarts.toolkit.operations.runtime.config import (
@@ -83,7 +84,7 @@ def create_agentarts_runtime(
     verify_ssl: bool | str = True,
 ) -> dict[str, Any] | None:
     """
-    Create or update AgentArts runtime via the raw control-plane channel.
+    Create or update the AgentArts runtime through ``ControlPlaneClient``.
 
     Uses ``ControlPlaneClient`` (generated ``create_core_runtime`` /
     ``update_core_runtime``); supplement classes carry the fields the generated
@@ -101,6 +102,8 @@ def create_agentarts_runtime(
     """
     console.print(f"[bold cyan]Creating AgentArts runtime: [cyan]{agent_name}[/cyan]...")
 
+    control = None
+    operation = None
     try:
         from huaweicloudsdkagentarts.v1 import (
             AgentArtsClient,
@@ -212,6 +215,7 @@ def create_agentarts_runtime(
 
         # Same upsert decision as the previous implementation: exact-name lookup
         # first, update when the runtime exists, create otherwise.
+        operation = "list_core_runtimes"
         listing = api.list_core_runtimes(
             ListCoreRuntimesRequest(name=agent_name, match_type="EXACT")
         )
@@ -228,6 +232,7 @@ def create_agentarts_runtime(
         tags = api._deserialize(tags_config, "list[CoreRunTagItem]") if tags_config is not None else None
 
         if existing is not None:
+            operation = "update_core_runtime"
             invoke_update = api._deserialize(invoke_config, UpdateCoreRunInvokeConfigSupplement)
             body = UpdateCoreRuntimeRequestBodySupplement(
                 description=agent_description,
@@ -248,6 +253,7 @@ def create_agentarts_runtime(
             http_info["response_type"] = UpdateCoreRuntimeResponseSupplement
             response = api._call_api(**http_info)
         else:
+            operation = "create_core_runtime"
             identity = api._deserialize(identity_config, "CoreRunIdentityCreateReqBody") if identity_config else None
             invoke_create = api._deserialize(invoke_config, CreateCoreRuntimeInvokeConfigSupplement)
             body = CreateCoreRuntimeRequestBody(
@@ -279,6 +285,8 @@ def create_agentarts_runtime(
         return agent
 
     except Exception as e:
+        if control is not None and operation is not None:
+            log_failure(control, operation, e)
         echo_error(f"Failed to create runtime: {e}")
         return None
 

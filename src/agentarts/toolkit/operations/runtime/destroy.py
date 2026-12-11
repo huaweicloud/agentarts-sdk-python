@@ -4,6 +4,7 @@ import logging
 
 from rich.console import Console
 
+from agentarts.sdk.service.control_plane_client import log_failure
 from agentarts.sdk.utils.constant import get_region
 from agentarts.toolkit.operations.runtime.config import get_agent, get_config_file_path
 from agentarts.toolkit.utils.common import echo_error, echo_info, echo_success
@@ -51,15 +52,23 @@ def destroy_agent(
         from agentarts.sdk.service import ControlPlaneClient
 
         control = ControlPlaneClient(actual_region, verify_ssl=not skip_ssl_verification)
-        listing = control.sync_client.list_core_runtimes(
-            ListCoreRuntimesRequest(name=agent_name, match_type="EXACT")
-        )
+        try:
+            listing = control.sync_client.list_core_runtimes(
+                ListCoreRuntimesRequest(name=agent_name, match_type="EXACT")
+            )
+        except Exception as e:
+            log_failure(control, "list_core_runtimes", e)
+            raise
         target = next((item for item in (listing.items or []) if item.name == agent_name), None)
 
         if target is not None:
-            control.sync_client.delete_core_runtime(
-                DeleteCoreRuntimeRequest(runtime_id=target.id)
-            )
+            try:
+                control.sync_client.delete_core_runtime(
+                    DeleteCoreRuntimeRequest(runtime_id=target.id)
+                )
+            except Exception as e:
+                log_failure(control, "delete_core_runtime", e)
+                raise
             console.print()
             echo_success(f"Agent '{agent_name}' destroyed successfully")
             return True

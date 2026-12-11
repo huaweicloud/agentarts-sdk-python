@@ -7,6 +7,7 @@ the generated request fields (the payload the legacy client sent). Data-plane
 memory operations are out of scope here.
 """
 
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ from huaweicloudsdkagentarts.v1 import (
 )
 from huaweicloudsdkcore.exceptions.exceptions import ClientRequestException, SdkError
 
+from agentarts.sdk.service.http_client import MemoryAPIException
 from agentarts.toolkit.operations.memory import space as space_mod
 
 REGION = "cn-southwest-2"
@@ -187,3 +189,20 @@ def test_delete_space_failure(install):
     assert result.success is False
     assert result.space_id == "missing"
     assert result.error == "[NF] HTTP 404: no space"
+
+
+def test_invoke_logs_failure_with_operation_label(caplog):
+    control = SimpleNamespace(endpoint="https://cp.internal", timeout=30.0, retry_times=0)
+    api = FakeApi(error=ClientRequestException(404, SdkError(error_code="NF", error_msg="no space")))
+
+    with (
+        caplog.at_level(logging.ERROR, logger="agentarts.sdk.service.control_plane_client"),
+        pytest.raises(MemoryAPIException),
+    ):
+        space_mod._invoke(control, "show_core_space", lambda: api.show_core_space(None))
+
+    text = caplog.text
+    assert "operation=show_core_space" in text
+    assert "classification=service-side" in text
+    assert "status=404" in text
+    assert "no space" not in text

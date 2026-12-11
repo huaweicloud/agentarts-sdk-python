@@ -1,4 +1,4 @@
-"""Raw control-plane channel backed by the generated Huawei Cloud AgentArts SDK.
+"""Management-plane client backed by the generated Huawei Cloud AgentArts SDK.
 
 The generated clients are exposed as-is so that control-plane APIs added upstream
 become callable by bumping the ``huaweicloudsdkagentarts`` version alone, without
@@ -12,6 +12,12 @@ from importlib import metadata
 from urllib.parse import urlsplit
 
 from huaweicloudsdkagentarts.v1 import AgentArtsAsyncClient, AgentArtsClient
+from huaweicloudsdkcore.exceptions.exceptions import (
+    ConnectionException,
+    RequestTimeoutException,
+    ServiceResponseException,
+    SslHandShakeException,
+)
 from huaweicloudsdkcore.http.http_config import HttpConfig
 from huaweicloudsdkcore.http.http_handler import HttpHandler
 from huaweicloudsdkcore.region.region import Region
@@ -64,6 +70,87 @@ def _log_response(**kwargs) -> None:
     if callable(total_seconds):
         fields.append(f"duration_ms={total_seconds() * 1000:.1f}")
     logger.info("ControlPlane request: %s", " ".join(fields))
+
+
+def classify_failure(failure: BaseException) -> str:
+    """Classify a management-plane failure for the L2 failure log.
+
+    The upstream hierarchy nests the classes that matter, so the checks run from
+    the narrowest to the broadest:
+
+    * ``RequestTimeoutException`` (``CallTimeoutException`` /
+      ``RetryOutageException``) - a timeout is never a connection failure.
+    * ``SslHandShakeException`` - a ``ConnectionException`` subclass.
+    * ``ConnectionException`` - ``HostUnreachableException`` and peers.
+    * ``ServiceResponseException`` - the service answered with an error status.
+
+    Args:
+        failure: Exception raised by a management-plane call.
+
+    Returns:
+        One of ``"timeout"``, ``"ssl"``, ``"connection"``, ``"service-side"`` or
+        ``"unknown"``.
+    """
+    if isinstance(failure, RequestTimeoutException):
+        return "timeout"
+    if isinstance(failure, SslHandShakeException):
+        return "ssl"
+    if isinstance(failure, ConnectionException):
+        return "connection"
+    if isinstance(failure, ServiceResponseException):
+        return "service-side"
+    return "unknown"
+
+
+def log_failure(control: ControlPlaneClient, operation: str, failure: BaseException) -> None:
+    """Log the L2 diagnosis for a failed management-plane call.
+
+    ``operation`` is the generated method name in snake_case (e.g.
+    ``list_core_gateways``). Network-level failures (timeout/ssl/connection/
+    unknown) log a WARN diagnosis followed by an ERROR recording the final
+    failure, both carrying the effective timeout and retry budget. Service-side
+    failures log a single ERROR with the HTTP status and request id.
+
+    The error message text, request/response bodies, the encoded authorization
+    message and any credential are never logged; service-side records carry the
+    status and request id only, matching the Java toolkit.
+    """
+    classification = classify_failure(failure)
+    endpoint = getattr(control, "endpoint", None)
+    exception = type(failure).__name__
+
+    if classification == "service-side":
+        logger.error(
+            "ControlPlane call failed: operation=%s endpoint=%s classification=%s "
+            "status=%s request_id=%s exception=%s",
+            operation,
+            endpoint,
+            classification,
+            getattr(failure, "status_code", None),
+            getattr(failure, "request_id", None),
+            exception,
+        )
+        return
+
+    fields = (
+        operation,
+        endpoint,
+        classification,
+        getattr(control, "timeout", None),
+        getattr(control, "retry_times", None),
+        exception,
+        failure,
+    )
+    logger.warning(
+        "ControlPlane network failure: operation=%s endpoint=%s classification=%s "
+        "timeout=%s retry_times=%s exception=%s message=%s",
+        *fields,
+    )
+    logger.error(
+        "ControlPlane call failed: operation=%s endpoint=%s classification=%s "
+        "timeout=%s retry_times=%s exception=%s message=%s",
+        *fields,
+    )
 
 
 class ControlPlaneClient:

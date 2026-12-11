@@ -41,6 +41,7 @@ from huaweicloudsdkagentarts.v1 import (
 from huaweicloudsdkcore.exceptions.exceptions import SdkException, ServiceResponseException
 from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
 
+from agentarts.sdk.service.control_plane_client import log_failure
 from agentarts.sdk.service.http_client import RequestResult
 from agentarts.sdk.utils.common import generate_random_string
 from agentarts.toolkit.utils.common import echo_error, echo_success, echo_warning
@@ -59,14 +60,14 @@ def _parse_json(s: str | None) -> dict[str, Any] | None:
         raise ValueError(msg)
 
 
-def _get_gateway_api(verify_ssl: bool = True):
-    """Get the generated control-plane client used for gateway management calls."""
+def _get_gateway_control(verify_ssl: bool = True):
+    """Get the ``ControlPlaneClient`` used for gateway management calls."""
     from agentarts.sdk.service import ControlPlaneClient
 
-    return ControlPlaneClient(verify_ssl=verify_ssl).sync_client
+    return ControlPlaneClient(verify_ssl=verify_ssl)
 
 
-def _call(operation) -> RequestResult:
+def _call(operation, control=None, label: str | None = None) -> RequestResult:
     """Run a generated-client call, adapting it to the legacy ``RequestResult``.
 
     The generated SDK returns response objects and raises on failure, while the
@@ -79,12 +80,18 @@ def _call(operation) -> RequestResult:
       ``_handle_error`` prints ``Error <op> (Code: <code>): <msg>``.
     * transport error: ``error`` keeps ``BaseHTTPClient``'s ``Request error: {e}``
       wording (see ``agentarts/sdk/service/http_client.py``).
+
+    Every failure is also handed to ``log_failure`` with the generated method
+    name in ``label``; that only writes log records and never changes the
+    adapted result.
     """
     try:
         response = operation()
         data = sanitize_for_serialization(response) if response is not None else None
         return RequestResult(success=True, status_code=200, data=data)
     except ServiceResponseException as e:
+        if control is not None:
+            log_failure(control, label or "unknown", e)
         return RequestResult(
             success=False,
             status_code=e.status_code,
@@ -92,6 +99,8 @@ def _call(operation) -> RequestResult:
             error=e.error_msg,
         )
     except SdkException as e:
+        if control is not None:
+            log_failure(control, label or "unknown", e)
         return RequestResult(success=False, status_code=0, error=f"Request error: {e}")
 
 
@@ -213,8 +222,13 @@ def create_gateway(
             outbound_network_configuration=outbound_network_config,
             tags=tags_config,
         )
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.create_core_gateway(CreateCoreGatewayRequest(body=body)))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.create_core_gateway(CreateCoreGatewayRequest(body=body)),
+            control,
+            "create_core_gateway",
+        )
 
         if result.success:
             echo_success("Gateway created successfully:")
@@ -269,10 +283,15 @@ def update_gateway(
             log_delivery_configuration=log_delivery_config,
             tags=tags_config,
         )
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.update_core_gateway(
-            UpdateCoreGatewayRequest(gateway_id=gateway_id, body=body)
-        ))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.update_core_gateway(
+                UpdateCoreGatewayRequest(gateway_id=gateway_id, body=body)
+            ),
+            control,
+            "update_core_gateway",
+        )
 
         if result.success:
             echo_success("Gateway updated successfully:")
@@ -302,8 +321,13 @@ def delete_gateway(
             echo_success("Deletion cancelled")
             return
 
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.delete_core_gateway(DeleteCoreGatewayRequest(gateway_id=gateway_id)))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.delete_core_gateway(DeleteCoreGatewayRequest(gateway_id=gateway_id)),
+            control,
+            "delete_core_gateway",
+        )
 
         if result.success:
             echo_success("Gateway deleted successfully")
@@ -325,8 +349,13 @@ def get_gateway(
         agentarts gateway get 123
     """
     try:
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.show_core_gateway(ShowCoreGatewayRequest(gateway_id=gateway_id)))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.show_core_gateway(ShowCoreGatewayRequest(gateway_id=gateway_id)),
+            control,
+            "show_core_gateway",
+        )
 
         if result.success:
             echo_success("Gateway details:")
@@ -390,8 +419,9 @@ def list_gateways(
             limit=limit,
             offset=offset,
         )
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.list_core_gateways(request))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(lambda: api.list_core_gateways(request), control, "list_core_gateways")
 
         if result.success:
             echo_success(f"Total gateways: {result.data.get('total', 0)}")
@@ -437,10 +467,15 @@ def create_gateway_target(
             target_configuration=target_config,
             credential_provider_configuration=credential_config,
         )
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.create_core_gateway_target(
-            CreateCoreGatewayTargetRequest(gateway_id=gateway_id, body=body)
-        ))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.create_core_gateway_target(
+                CreateCoreGatewayTargetRequest(gateway_id=gateway_id, body=body)
+            ),
+            control,
+            "create_core_gateway_target",
+        )
 
         if result.success:
             echo_success("Target created successfully:")
@@ -495,10 +530,15 @@ def update_gateway_target(
             target_configuration=target_config,
             credential_provider_configuration=credential_config,
         )
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.update_core_gateway_target(
-            UpdateCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id, body=body)
-        ))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.update_core_gateway_target(
+                UpdateCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id, body=body)
+            ),
+            control,
+            "update_core_gateway_target",
+        )
 
         if result.success:
             echo_success("Target updated successfully:")
@@ -529,10 +569,15 @@ def delete_gateway_target(
             echo_success("Deletion cancelled")
             return
 
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.delete_core_gateway_target(
-            DeleteCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id)
-        ))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.delete_core_gateway_target(
+                DeleteCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id)
+            ),
+            control,
+            "delete_core_gateway_target",
+        )
 
         if result.success:
             echo_success("Target deleted successfully")
@@ -555,10 +600,15 @@ def get_gateway_target(
         agentarts gateway get-target 123 456
     """
     try:
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.show_core_gateway_target(
-            ShowCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id)
-        ))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.show_core_gateway_target(
+                ShowCoreGatewayTargetRequest(gateway_id=gateway_id, target_id=target_id)
+            ),
+            control,
+            "show_core_gateway_target",
+        )
 
         if result.success:
             echo_success("Target details:")
@@ -602,8 +652,13 @@ def list_gateway_targets(
             raise ValueError(msg)
 
         request = ListCoreGatewayTargetsRequest(gateway_id=gateway_id, limit=limit, offset=offset)
-        api = _get_gateway_api(verify_ssl=not skip_ssl_verification)
-        result = _call(lambda: api.list_core_gateway_targets(request))
+        control = _get_gateway_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.list_core_gateway_targets(request),
+            control,
+            "list_core_gateway_targets",
+        )
 
         if result.success:
             echo_success(f"Total targets: {result.data.get('total', 0)}")

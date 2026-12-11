@@ -9,6 +9,7 @@ from enum import Enum
 
 from rich.console import Console
 
+from agentarts.sdk.service.control_plane_client import log_failure
 from agentarts.sdk.service.http_client import SignMode
 from agentarts.sdk.service.runtime_client import LocalRuntimeClient, RuntimeClient
 from agentarts.sdk.utils.constant import (
@@ -182,8 +183,8 @@ def _check_file_transfer_enabled(
     """
     Check if file transfer is enabled for the agent.
 
-    Uses the raw control-plane channel (``ControlPlaneClient`` + generated
-    ``list_core_runtimes`` / ``show_core_runtime``); the supplement response class
+    Uses ``ControlPlaneClient`` with the generated
+    ``list_core_runtimes`` / ``show_core_runtime``; the supplement response class
     carries ``file_transfer_config``.
 
     Args:
@@ -201,12 +202,18 @@ def _check_file_transfer_enabled(
     api = control.sync_client
 
     detail = None
-    if agent_id:
-        detail = _show_runtime_detail(api, agent_id)
-    else:
-        found_id = _find_runtime_id_by_name(api, agent_name)
-        if found_id:
-            detail = _show_runtime_detail(api, found_id)
+    operation = "show_core_runtime" if agent_id else "list_core_runtimes"
+    try:
+        if agent_id:
+            detail = _show_runtime_detail(api, agent_id)
+        else:
+            found_id = _find_runtime_id_by_name(api, agent_name)
+            operation = "show_core_runtime"
+            if found_id:
+                detail = _show_runtime_detail(api, found_id)
+    except Exception as e:
+        log_failure(control, operation, e)
+        raise
 
     if detail is None:
         raise ValueError(f"Agent '{agent_name}' not found")
@@ -255,18 +262,24 @@ def _get_data_endpoint(
         control = ControlPlaneClient(region, verify_ssl=verify_ssl)
         api = control.sync_client
 
-        if agent_id:
-            detail = _show_runtime_detail(api, agent_id)
-            access_endpoint = _access_endpoint_of(detail)
-            if access_endpoint:
-                data_endpoint = access_endpoint
-        else:
-            found_id = _find_runtime_id_by_name(api, agent_name)
-            if found_id:
-                detail = _show_runtime_detail(api, found_id)
+        operation = "show_core_runtime" if agent_id else "list_core_runtimes"
+        try:
+            if agent_id:
+                detail = _show_runtime_detail(api, agent_id)
                 access_endpoint = _access_endpoint_of(detail)
                 if access_endpoint:
                     data_endpoint = access_endpoint
+            else:
+                found_id = _find_runtime_id_by_name(api, agent_name)
+                operation = "show_core_runtime"
+                if found_id:
+                    detail = _show_runtime_detail(api, found_id)
+                    access_endpoint = _access_endpoint_of(detail)
+                    if access_endpoint:
+                        data_endpoint = access_endpoint
+        except Exception as e:
+            log_failure(control, operation, e)
+            raise
 
     if data_endpoint:
         data_endpoint = _ensure_https(data_endpoint)

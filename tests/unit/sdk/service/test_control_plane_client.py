@@ -12,6 +12,18 @@ from unittest.mock import MagicMock
 
 import pytest
 from huaweicloudsdkagentarts.v1 import AgentArtsAsyncClient, AgentArtsClient
+from huaweicloudsdkcore.exceptions.exceptions import (
+    CallTimeoutException,
+    ClientRequestException,
+    ConnectionException,
+    HostUnreachableException,
+    RequestTimeoutException,
+    RetryOutageException,
+    SdkError,
+    ServerResponseException,
+    ServiceResponseException,
+    SslHandShakeException,
+)
 from huaweicloudsdkcore.http.http_handler import HttpHandler
 
 from agentarts.sdk.service import ControlPlaneClient
@@ -321,3 +333,140 @@ def test_injected_clients_keep_their_own_handler(monkeypatch):
     assert cp.async_client is async_
     sync.with_http_handler.assert_not_called()
     async_.with_http_handler.assert_not_called()
+
+
+# --- failure classification and L2 failure log -----------------------------
+
+SERVICE_MESSAGE = "secret-service-error-text"
+ENCODED_AUTH = "secret-encoded-authorization-message"
+
+
+def _control(**overrides):
+    """Stand-in exposing the public ``ControlPlaneClient`` attributes read."""
+    fields = {"endpoint": EXPECTED_ENDPOINT, "timeout": 15.0, "retry_times": 2}
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+def _sdk_error(status, request_id="req-9"):
+    return SdkError(
+        error_code="AgentArts.02000100",
+        error_msg=SERVICE_MESSAGE,
+        request_id=request_id,
+        encoded_auth_msg=ENCODED_AUTH,
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (RequestTimeoutException("timeout"), "timeout"),
+        (CallTimeoutException("deadline exceeded"), "timeout"),
+        (RetryOutageException("retries exhausted"), "timeout"),
+        (SslHandShakeException("handshake failed"), "ssl"),
+        (HostUnreachableException("host unreachable"), "connection"),
+        (ConnectionException("connection refused"), "connection"),
+        (ServiceResponseException(404, _sdk_error(404)), "service-side"),
+        (ClientRequestException(400, _sdk_error(400)), "service-side"),
+        (ServerResponseException(503, _sdk_error(503)), "service-side"),
+        (RuntimeError("boom"), "unknown"),
+        (ValueError("bad value"), "unknown"),
+    ],
+)
+def test_classify_failure(failure, expected):
+    assert cpc.classify_failure(failure) == expected
+
+
+def test_classify_timeout_is_not_misclassified_as_connection():
+    # A timeout is an SdkException but not a ConnectionException; the narrow
+    # class must win over the broad one.
+    failure = CallTimeoutException("deadline exceeded")
+    assert not isinstance(failure, ConnectionException)
+    assert cpc.classify_failure(failure) == "timeout"
+
+
+def test_classify_ssl_wins_over_connection():
+    # SslHandShakeException subclasses ConnectionException; the SSL branch
+    # must be checked first.
+    assert isinstance(SslHandShakeException("handshake failed"), ConnectionException)
+    assert cpc.classify_failure(SslHandShakeException("handshake failed")) == "ssl"
+
+
+def _failure_records(caplog):
+    return [r for r in caplog.records if r.name == cpc.__name__]
+
+
+def test_log_failure_service_side_logs_status_and_request_id(caplog):
+    control = _control()
+    failure = ClientRequestException(404, _sdk_error(404, request_id="req-abc-123"))
+
+    with caplog.at_level(logging.DEBUG, logger=cpc.__name__):
+        cpc.log_failure(control, "list_core_gateways", failure)
+
+    records = _failure_records(caplog)
+    assert len(records) == 1
+    assert records[0].levelno == logging.ERROR
+    message = records[0].getMessage()
+    assert "operation=list_core_gateways" in message
+    assert f"endpoint={EXPECTED_ENDPOINT}" in message
+    assert "classification=service-side" in message
+    assert "status=404" in message
+    assert "request_id=req-abc-123" in message
+    assert "exception=ClientRequestException" in message
+
+
+def test_log_failure_service_side_never_logs_message_or_credentials(caplog):
+    control = _control()
+    failure = ServerResponseException(503, _sdk_error(503))
+
+    with caplog.at_level(logging.DEBUG, logger=cpc.__name__):
+        cpc.log_failure(control, "create_custom_model_provider_model", failure)
+
+    text = caplog.text
+    assert SERVICE_MESSAGE not in text
+    assert ENCODED_AUTH not in text
+    assert FAKE_AK not in text
+    assert FAKE_SK not in text
+
+
+def test_log_failure_network_side_warns_then_errors(caplog):
+    control = _control(endpoint="https://example.internal", timeout=12.0, retry_times=3)
+    failure = HostUnreachableException("connect ECONNREFUSED 192.0.2.1:443")
+
+    with caplog.at_level(logging.DEBUG, logger=cpc.__name__):
+        cpc.log_failure(control, "create_core_runtime", failure)
+
+    records = _failure_records(caplog)
+    assert [r.levelno for r in records] == [logging.WARNING, logging.ERROR]
+    assert records[0].getMessage().startswith("ControlPlane network failure:")
+    assert records[1].getMessage().startswith("ControlPlane call failed:")
+    for record in records:
+        message = record.getMessage()
+        assert "operation=create_core_runtime" in message
+        assert "endpoint=https://example.internal" in message
+        assert "classification=connection" in message
+        assert "timeout=12.0" in message
+        assert "retry_times=3" in message
+        assert "exception=HostUnreachableException" in message
+        assert "connect ECONNREFUSED 192.0.2.1:443" in message
+
+
+@pytest.mark.parametrize(
+    ("failure", "classification"),
+    [
+        (CallTimeoutException("deadline exceeded"), "timeout"),
+        (SslHandShakeException("handshake failed"), "ssl"),
+        (RuntimeError("boom"), "unknown"),
+    ],
+)
+def test_log_failure_network_level_classifications(caplog, failure, classification):
+    control = _control()
+
+    with caplog.at_level(logging.DEBUG, logger=cpc.__name__):
+        cpc.log_failure(control, "show_core_runtime", failure)
+
+    records = _failure_records(caplog)
+    assert [r.levelno for r in records] == [logging.WARNING, logging.ERROR]
+    assert all(f"classification={classification}" in r.getMessage() for r in records)
+    assert all("timeout=15.0" in r.getMessage() for r in records)
+    assert all("retry_times=2" in r.getMessage() for r in records)

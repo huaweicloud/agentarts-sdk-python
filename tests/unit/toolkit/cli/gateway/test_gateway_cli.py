@@ -9,6 +9,7 @@ which must stay identical to the pre-migration CLI. The legacy high-level
 """
 
 import importlib
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -94,8 +95,8 @@ def harness(monkeypatch):
     def install(api):
         def factory(verify_ssl=True):
             ssl_args.append(verify_ssl)
-            return api
-        monkeypatch.setattr(gateway_module, "_get_gateway_api", factory)
+            return SimpleNamespace(sync_client=api)
+        monkeypatch.setattr(gateway_module, "_get_gateway_control", factory)
         return api
 
     return SimpleNamespace(
@@ -174,7 +175,7 @@ def test_handle_error_falls_back_to_error_text(harness):
     assert harness.messages == [("error", "Error listing gateways: Request error: boom")]
 
 
-def test_get_gateway_api_returns_generated_sync_client(monkeypatch):
+def test_get_gateway_control_returns_control_plane_client(monkeypatch):
     api = object()
     seen = {}
 
@@ -184,11 +185,13 @@ def test_get_gateway_api_returns_generated_sync_client(monkeypatch):
             self.sync_client = api
 
     monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient", FakeControl)
-    assert gateway_module._get_gateway_api(verify_ssl=True) is api
+    control = gateway_module._get_gateway_control(verify_ssl=True)
+    assert isinstance(control, FakeControl)
+    assert control.sync_client is api
     assert seen == {"verify_ssl": True}
 
 
-def test_get_gateway_api_skip_ssl(monkeypatch):
+def test_get_gateway_control_skip_ssl(monkeypatch):
     api = object()
     seen = {}
 
@@ -198,7 +201,8 @@ def test_get_gateway_api_skip_ssl(monkeypatch):
             self.sync_client = api
 
     monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient", FakeControl)
-    assert gateway_module._get_gateway_api(verify_ssl=False) is api
+    control = gateway_module._get_gateway_control(verify_ssl=False)
+    assert control.sync_client is api
     assert seen == {"verify_ssl": False}
 
 
@@ -236,6 +240,38 @@ def test_call_transport_error_keeps_request_error_wording():
     assert result.status_code == 0
     assert result.data is None
     assert result.error == f"Request error: {TRANSPORT}"
+
+
+def test_call_logs_service_error_with_operation_label(caplog):
+    control = SimpleNamespace(endpoint="https://cp.internal", timeout=5.0, retry_times=1)
+
+    def boom():
+        raise NOT_FOUND
+
+    with caplog.at_level(logging.ERROR, logger="agentarts.sdk.service.control_plane_client"):
+        gateway_module._call(boom, control, "show_core_gateway")
+
+    text = caplog.text
+    assert "operation=show_core_gateway" in text
+    assert "classification=service-side" in text
+    assert "status=404" in text
+    assert "Resource not found." not in text
+
+
+def test_call_logs_transport_error_with_operation_label(caplog):
+    control = SimpleNamespace(endpoint="https://cp.internal", timeout=5.0, retry_times=1)
+
+    def boom():
+        raise TRANSPORT
+
+    with caplog.at_level(logging.WARNING, logger="agentarts.sdk.service.control_plane_client"):
+        gateway_module._call(boom, control, "list_core_gateways")
+
+    text = caplog.text
+    assert "operation=list_core_gateways" in text
+    assert "classification=connection" in text
+    assert "timeout=5.0" in text
+    assert "retry_times=1" in text
 
 
 # --------------------------------------------------------------------------- #

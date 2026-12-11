@@ -107,8 +107,8 @@ def harness(monkeypatch):
     def install(api):
         def factory(verify_ssl=True):
             ssl_args.append(verify_ssl)
-            return api
-        monkeypatch.setattr(model_provider_module, "_get_model_provider_api", factory)
+            return SimpleNamespace(sync_client=api)
+        monkeypatch.setattr(model_provider_module, "_get_model_provider_control", factory)
         return api
 
     return SimpleNamespace(
@@ -212,7 +212,7 @@ def test_handle_error_falls_back_to_error_text(harness):
     assert harness.messages == [("error", "Error listing quotas: Request error: boom")]
 
 
-def test_get_model_provider_api_returns_generated_sync_client(monkeypatch):
+def test_get_model_provider_control_returns_control_plane_client(monkeypatch):
     api = object()
     seen = {}
 
@@ -222,11 +222,13 @@ def test_get_model_provider_api_returns_generated_sync_client(monkeypatch):
             self.sync_client = api
 
     monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient", FakeControl)
-    assert model_provider_module._get_model_provider_api(verify_ssl=True) is api
+    control = model_provider_module._get_model_provider_control(verify_ssl=True)
+    assert isinstance(control, FakeControl)
+    assert control.sync_client is api
     assert seen == {"verify_ssl": True}
 
 
-def test_get_model_provider_api_skip_ssl(monkeypatch):
+def test_get_model_provider_control_skip_ssl(monkeypatch):
     api = object()
     seen = {}
 
@@ -236,7 +238,8 @@ def test_get_model_provider_api_skip_ssl(monkeypatch):
             self.sync_client = api
 
     monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient", FakeControl)
-    assert model_provider_module._get_model_provider_api(verify_ssl=False) is api
+    control = model_provider_module._get_model_provider_control(verify_ssl=False)
+    assert control.sync_client is api
     assert seen == {"verify_ssl": False}
 
 
