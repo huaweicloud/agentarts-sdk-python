@@ -34,91 +34,169 @@ export HUAWEICLOUD_SDK_SK="your-secret-key"
 ### 基本用法示例
 
 ```python
-from agentarts.sdk import CustomModelProviderClient
-
-# 初始化客户端
-client = CustomModelProviderClient()
-
-# 创建模型提供商
-provider_result = client.create_model_provider(
-    name="my-provider",
-    base_url="https://example.com/v1",
-    credential_configuration={
-        "provider_configuration": {
-            "credential_provider_type": "api_key",
-            "credential_provider": {
-                "api_key_credential_provider": {
-                    "provider_name": "my-provider-key",
-                    "credential_location": "header",
-                }
-            },
-        }
-    },
-    description="我的模型提供商",
+from agentarts.sdk.service import ControlPlaneClient
+from huaweicloudsdkagentarts.v1 import (
+    CreateCustomModelProviderRequest,
+    CreateCustomModelProviderRequestBody,
+    CreateCustomModelProviderModelRequest,
+    CreateCustomModelProviderModelRequestBody,
+    CreateModelProxyRequest,
+    CreateModelProxyRequestBody,
+    ListCustomModelProvidersRequest,
+    ListCustomModelProviderModelsRequest,
+    ListModelManagementQuotasRequest,
 )
 
-provider_id = None
-if provider_result.success:
-    provider_id = provider_result.data.get("id")
-    print(f"模型提供商创建成功，ID: {provider_id}")
-else:
-    print(f"创建模型提供商失败: {provider_result.error}")
+cp = ControlPlaneClient("cn-southwest-2")
+
+# 创建模型提供商
+provider = cp.sync_client.create_custom_model_provider(
+    CreateCustomModelProviderRequest(
+        body=CreateCustomModelProviderRequestBody(
+            name="my-provider",
+            base_url="https://example.com/v1",
+            credential_configuration={
+                "provider_configuration": {
+                    "credential_provider_type": "api_key",
+                    "credential_provider": {
+                        "api_key_credential_provider": {
+                            "provider_name": "my-provider-key",
+                            "credential_location": "header",
+                        }
+                    },
+                }
+            },
+            description="我的模型提供商",
+        )
+    )
+)
+provider_id = provider.id
 
 # 创建模型服务
-model_id = None
-if provider_id is not None:
-    model_result = client.create_model(
+model = cp.sync_client.create_custom_model_provider_model(
+    CreateCustomModelProviderModelRequest(
         model_provider_id=provider_id,
-        model="qwen2.5-72b",
-        model_service_name="my-model",
-        type_=["completions"],
-        protocol="openai",
-        description="我的模型服务",
+        body=CreateCustomModelProviderModelRequestBody(
+            model="qwen2.5-72b",
+            model_service_name="my-model",
+            type=["completions"],
+            protocol="openai",
+            description="我的模型服务",
+        ),
     )
-
-    if model_result.success:
-        model_id = model_result.data.get("id")
-        print(f"模型服务创建成功，ID: {model_id}")
-    else:
-        print(f"创建模型服务失败: {model_result.error}")
+)
+print(model.id)
 
 # 创建模型代理
-gateway_id = None
-if provider_id is not None:
-    proxy_result = client.create_model_proxy(
-        custom_model_provider_id=provider_id,
-        description="我的模型代理",
-        agency_name="AgentArtsCoreGateway",
+proxy = cp.sync_client.create_model_proxy(
+    CreateModelProxyRequest(
+        body=CreateModelProxyRequestBody(
+            custom_model_provider_id=provider_id,
+            description="我的模型代理",
+            agency_name="AgentArtsCoreGateway",
+        )
     )
+)
+print(proxy.gateway_id)
 
-    if proxy_result.success:
-        gateway_id = proxy_result.data.get("gateway_id")
-        print(f"模型代理创建成功，ID: {gateway_id}")
-    else:
-        print(f"创建模型代理失败: {proxy_result.error}")
-
-# 列出模型提供商
-list_result = client.list_model_providers()
-if list_result.success:
-    print(f"总模型提供商数: {list_result.data.get('total', 0)}")
-    for provider in list_result.data.get("model_providers", []):
-        print(f"- {provider.get('name')} (ID: {provider.get('id')})")
-
-# 列出模型服务
-if provider_id is not None:
-    models_result = client.list_models(model_provider_id=provider_id)
-    if models_result.success:
-        print(f"总模型服务数: {models_result.data.get('total', 0)}")
-        for model in models_result.data.get("models", []):
-            print(f"- {model.get('model_service_name')} (ID: {model.get('id')})")
-
-# 查询模型管理配额
-quotas_result = client.list_model_management_quotas()
-if quotas_result.success:
-    print(f"配额总数: {quotas_result.data.get('total', 0)}")
-    for quota in quotas_result.data.get("quotas", []):
-        print(f"- {quota.get('type')}: {quota.get('used')}/{quota.get('quota')}")
+# 查询模型提供商、模型服务与配额
+providers = cp.sync_client.list_custom_model_providers(ListCustomModelProvidersRequest(limit=10))
+print(providers.total)
+models = cp.sync_client.list_custom_model_provider_models(
+    ListCustomModelProviderModelsRequest(model_provider_id=provider_id, limit=10)
+)
+print(models.total)
+quotas = cp.sync_client.list_model_management_quotas(ListModelManagementQuotasRequest())
 ```
+
+> **客户端定位**：`CustomModelProviderClient` 是管理面旧封装，新增代码请统一使用 `ControlPlaneClient`；下文 `CustomModelProviderClient` 方法仅作存量对照，后续下线。
+
+## 管理面方法调用
+
+> **须知**
+>
+> 为与华为云SDK保持同步更新，管理面方法的调用方式发生变更，需使用请求类构造参数，调用后返回对应的响应类。原有调用方式暂时保留，后续不再更新，计划下线，建议您尽快完成切换。
+
+**表1** 管理面方法对照
+
+| 存量方法（暂时保留） | 新方法 | 说明 |
+| --- | --- | --- |
+| create_model_provider | **create_custom_model_provider** | 创建模型提供商 |
+| update_model_provider | **update_custom_model_provider** | 更新模型提供商 |
+| delete_model_provider | **delete_custom_model_provider** | 删除模型提供商 |
+| get_model_provider | **show_custom_model_provider** | 获取模型提供商详情 |
+| list_model_providers | **list_custom_model_providers** | 查询模型提供商列表 |
+| create_model | **create_custom_model_provider_model** | 创建模型服务 |
+| update_model | **update_custom_model_provider_model** | 更新模型服务 |
+| delete_model | **delete_custom_model_provider_model** | 删除模型服务 |
+| get_model | **show_custom_model_provider_model** | 获取模型服务详情 |
+| list_models | **list_custom_model_provider_models** | 查询模型服务列表 |
+| create_model_proxy | **create_model_proxy** | 创建模型代理（方法名不变） |
+| update_model_proxy | **update_model_proxy** | 更新模型代理（方法名不变） |
+| batch_disassociate_model_proxies | **batch_disassociate_model_proxies** | 批量解绑模型代理（方法名不变） |
+| list_model_management_quotas | **list_model_management_quotas** | 查询配额（方法名不变） |
+
+**表2** 管理面方法请求与响应类
+
+| 新方法 | 请求类 | 响应类 |
+| --- | --- | --- |
+| create_custom_model_provider | CreateCustomModelProviderRequest | CreateCustomModelProviderResponse |
+| update_custom_model_provider | UpdateCustomModelProviderRequest | UpdateCustomModelProviderResponse |
+| delete_custom_model_provider | DeleteCustomModelProviderRequest | DeleteCustomModelProviderResponse |
+| show_custom_model_provider | ShowCustomModelProviderRequest | ShowCustomModelProviderResponse |
+| list_custom_model_providers | ListCustomModelProvidersRequest | ListCustomModelProvidersResponse |
+| create_custom_model_provider_model | CreateCustomModelProviderModelRequest | CreateCustomModelProviderModelResponse |
+| update_custom_model_provider_model | UpdateCustomModelProviderModelRequest | UpdateCustomModelProviderModelResponse |
+| delete_custom_model_provider_model | DeleteCustomModelProviderModelRequest | DeleteCustomModelProviderModelResponse |
+| show_custom_model_provider_model | ShowCustomModelProviderModelRequest | ShowCustomModelProviderModelResponse |
+| list_custom_model_provider_models | ListCustomModelProviderModelsRequest | ListCustomModelProviderModelsResponse |
+| create_model_proxy | CreateModelProxyRequest | CreateModelProxyResponse |
+| update_model_proxy | UpdateModelProxyRequest | UpdateModelProxyResponse |
+| batch_disassociate_model_proxies | BatchDisassociateModelProxiesRequest | BatchDisassociateModelProxiesResponse |
+| list_model_management_quotas | ListModelManagementQuotasRequest | ListModelManagementQuotasResponse |
+
+字段说明、是否必选、取值范围请参见API参考中对应接口页，例如[创建模型提供商](https://support.huaweicloud.com/api-agentarts/CreateCustomModelProvider.html)、[创建模型服务](https://support.huaweicloud.com/api-agentarts/CreateCustomModelProviderModel.html)、[创建模型代理](https://support.huaweicloud.com/api-agentarts/CreateModelProxy.html)、[查询配额](https://support.huaweicloud.com/api-agentarts/ListModelManagementQuotas.html)。
+
+**创建模型提供商**
+
+```python
+from agentarts.sdk.service import ControlPlaneClient
+from huaweicloudsdkagentarts.v1 import (
+    CreateCustomModelProviderRequest,
+    CreateCustomModelProviderRequestBody,
+)
+
+cp = ControlPlaneClient("cn-southwest-2")
+resp = cp.sync_client.create_custom_model_provider(
+    CreateCustomModelProviderRequest(
+        body=CreateCustomModelProviderRequestBody(name="your_provider_name")
+    )
+)
+print(resp.id)
+```
+
+**查询模型提供商列表**
+
+```python
+from huaweicloudsdkagentarts.v1 import ListCustomModelProvidersRequest
+
+resp = cp.sync_client.list_custom_model_providers(
+    ListCustomModelProvidersRequest(limit=10)
+)
+print(resp.total)
+for item in resp.model_providers or []:
+    print(item.id, item.name)
+```
+
+**查询配额**
+
+```python
+from huaweicloudsdkagentarts.v1 import ListModelManagementQuotasRequest
+
+resp = cp.sync_client.list_model_management_quotas(ListModelManagementQuotasRequest())
+```
+
+---
 
 ## API 参考
 
@@ -140,6 +218,9 @@ CustomModelProviderClient(verify_ssl: bool = True)
 - 默认启用 SSL 验证（verify_ssl=True）
 
 ### 模型提供商管理方法
+
+> 存量方法，后续不再更新，计划下线。建议改用新方法，请参见[管理面方法调用](#管理面方法调用)。
+
 
 #### create_model_provider
 
@@ -267,6 +348,9 @@ list_model_providers(
 
 ### 模型服务管理方法
 
+> 存量方法，后续不再更新，计划下线。建议改用新方法，请参见[管理面方法调用](#管理面方法调用)。
+
+
 #### create_model
 
 在模型提供商下创建新的模型服务。
@@ -389,6 +473,9 @@ list_models(
 
 ### 模型代理管理方法
 
+> 存量方法，后续不再更新，计划下线。建议改用新方法，请参见[管理面方法调用](#管理面方法调用)。
+
+
 #### create_model_proxy
 
 为模型提供商创建新的模型代理。
@@ -465,6 +552,9 @@ batch_disassociate_model_proxies(
 
 ### 配额管理方法
 
+> 存量方法，后续不再更新，计划下线。建议改用新方法，请参见[管理面方法调用](#管理面方法调用)。
+
+
 #### list_model_management_quotas
 
 查询当前认证账号的模型提供商、模型代理、模型的有效配额信息。
@@ -504,23 +594,24 @@ list_model_management_quotas(
 
 ```python
 import logging
-from agentarts.sdk import CustomModelProviderClient
+from agentarts.sdk.service import ControlPlaneClient
+from huaweicloudsdkagentarts.v1 import CreateCustomModelProviderRequest, CreateCustomModelProviderRequestBody
 
 try:
-    client = CustomModelProviderClient()
-    result = client.create_model_provider(
-        name="my-provider",
-        base_url="https://example.com/v1",
-        credential_configuration={"provider_configuration": {}},
+    cp = ControlPlaneClient("cn-southwest-2")
+    resp = cp.sync_client.create_custom_model_provider(
+        CreateCustomModelProviderRequest(
+            body=CreateCustomModelProviderRequestBody(
+                name="my-provider",
+                base_url="https://example.com/v1",
+                credential_configuration={"provider_configuration": {}},
+            )
+        )
     )
-
-    if not result.success:
-        logging.error(f"创建模型提供商失败: {result.error}")
-
+    print(resp.id)
 except ValueError as e:
     # 参数验证错误（如更新时未提供任何参数、委托创建失败）
     logging.error(f"参数错误: {e}")
-
 except Exception as e:
     # 网络、认证或其他系统错误
     logging.error(f"系统错误: {e}")

@@ -4,6 +4,8 @@
 
 AgentArts Runtime SDK 提供了将 Agent 封装为 HTTP/WebSocket 服务的能力。通过 `AgentArtsRuntimeApp` 类，您可以快速构建一个符合华为云 AgentArts 控制面标准的 Agent 服务。
 
+本文同时介绍 Runtime 管理面方法（Agent 运行时及其访问方式、版本、规格、标签等云上资源的管理）的调用方式，请参见[管理面方法调用](#管理面方法调用)。
+
 ### 核心组件
 
 | 组件 | 说明 |
@@ -11,6 +13,8 @@ AgentArts Runtime SDK 提供了将 Agent 封装为 HTTP/WebSocket 服务的能�
 | `AgentArtsRuntimeApp` | ASGI 应用程序，提供 HTTP/WebSocket 服务端点 |
 | `RequestContext` | 请求上下文数据模型，包含 session_id、request_id 等信息 |
 | `AgentArtsRuntimeContext` | 全局上下文管理器，基于 contextvars 实现，支持异步安全访问 |
+| `ControlPlaneClient` | 管理面客户端，使用华为云SDK请求类管理 Agent 运行时等云上资源 |
+| `RuntimeClient` | **数据面客户端**，提供 Agent 调用、文件上传下载、会话等数据面方法；管理面（Runtime/Endpoint 等）统一使用 `ControlPlaneClient` |
 
 ### 服务端点
 
@@ -36,7 +40,7 @@ Runtime SDK 依赖以下环境变量：
 | `HUAWEICLOUD_SDK_REGION` | 华为云区域 | 是（部署到华为云时） |
 | `AGENTARTS_RUNTIME_DATA_ENDPOINT` | Runtime 数据面端点 | 否（自定义端点时） |
 
-> **Note:** 更多环境变量配置请参考 [环境变量配置指南](environment_variables.md)。
+> **Note:** 更多环境变量配置请参考 环境变量配置指南。
 
 ### 框架版本要求
 
@@ -83,6 +87,248 @@ python agent.py
 # 或使用 uvicorn
 uvicorn agent:app --host 0.0.0.0 --port 8080
 ```
+
+## 管理面方法调用
+
+> **须知**
+>
+> 为与华为云SDK保持同步更新，管理面方法的调用方式发生变更，需使用请求类构造参数，调用后返回对应的响应类。原有调用方式暂时保留，后续不再更新，计划下线，建议您尽快完成切换。
+
+Runtime 管理面方法用于管理 Agent 运行时（Runtime）、访问方式（Endpoint）、版本、规格与标签等云上资源。新的调用方式通过 `ControlPlaneClient` 发起：
+
+```python
+from agentarts.sdk.service import ControlPlaneClient
+
+cp = ControlPlaneClient("cn-southwest-2")
+```
+
+异步调用使用 `cp.async_client`，方法名以 `_async` 结尾。客户端的区域、服务端地址、SSL 校验、超时、重试等配置说明，请参见[管理面API调用方式变更说明](management_plane_migration.md)。
+
+**表1** 存量管理面方法对照
+
+`RuntimeClient` 类（`from agentarts.sdk.service import RuntimeClient`）提供的以下存量管理面方法暂时保留：
+
+| 存量管理面方法（暂时保留） | 新方法 | 说明 |
+| --- | --- | --- |
+| create_agent | **create_core_runtime** | 创建 Agent 运行时。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| update_agent | **update_core_runtime** | 更新 Agent 运行时。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| get_agents | **list_core_runtimes** | 查询 Agent 运行时列表。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| find_agent_by_name | **list_core_runtimes** | 按名称精确查询，使用 `name` 与 `match_type="EXACT"` 参数。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| find_agent_by_id | **show_core_runtime** | 获取 Agent 运行时详情。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| delete_agent_by_name | **list_core_runtimes** + **delete_core_runtime** | 先按名称精确查询，再按 ID 删除。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| create_or_update_agent | **list_core_runtimes** + **create_core_runtime** / **update_core_runtime** | 先按名称查询，存在则更新，不存在则创建。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| create_agent_endpoint | **create_core_runtime_endpoint** | 创建访问方式。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| update_agent_endpoint | **update_core_runtime_endpoint** | 更新访问方式。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| delete_agent_endpoint | **delete_core_runtime_endpoint** | 删除访问方式。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+| find_agent_endpoint | **show_core_runtime_endpoint** | 获取访问方式详情。存量方法，后续不再更新，计划下线。建议改用新方法。 |
+
+访问方式的存量方法按名称（`endpoint_name`）定位资源，新方法使用访问方式 ID（`endpoint_id`），可通过 `list_core_runtime_endpoints` 返回的 `items` 中的 `id` 字段获取。
+
+访问方式列表查询（`list_core_runtime_endpoints`）、版本列表查询（`list_core_runtime_versions`）、规格查询（`list_core_runtime_specs`）以及运行时与访问方式的标签管理方法为本次新增开放的管理面方法，没有对应的存量方法，直接使用新的调用方式即可，方法清单见表2。
+
+**表2** 管理面方法请求与响应类
+
+| 分类 | 新方法 | 请求类 | 响应类 |
+| --- | --- | --- | --- |
+| Agent 运行时管理 | create_core_runtime | CreateCoreRuntimeRequest | CreateCoreRuntimeResponse |
+| Agent 运行时管理 | show_core_runtime | ShowCoreRuntimeRequest | ShowCoreRuntimeResponse |
+| Agent 运行时管理 | list_core_runtimes | ListCoreRuntimesRequest | ListCoreRuntimesResponse |
+| Agent 运行时管理 | update_core_runtime | UpdateCoreRuntimeRequest | UpdateCoreRuntimeResponse |
+| Agent 运行时管理 | delete_core_runtime | DeleteCoreRuntimeRequest | DeleteCoreRuntimeResponse |
+| 访问方式管理 | create_core_runtime_endpoint | CreateCoreRuntimeEndpointRequest | CreateCoreRuntimeEndpointResponse |
+| 访问方式管理 | show_core_runtime_endpoint | ShowCoreRuntimeEndpointRequest | ShowCoreRuntimeEndpointResponse |
+| 访问方式管理 | list_core_runtime_endpoints | ListCoreRuntimeEndpointsRequest | ListCoreRuntimeEndpointsResponse |
+| 访问方式管理 | update_core_runtime_endpoint | UpdateCoreRuntimeEndpointRequest | UpdateCoreRuntimeEndpointResponse |
+| 访问方式管理 | delete_core_runtime_endpoint | DeleteCoreRuntimeEndpointRequest | DeleteCoreRuntimeEndpointResponse |
+| 版本与规格 | list_core_runtime_versions | ListCoreRuntimeVersionsRequest | ListCoreRuntimeVersionsResponse |
+| 版本与规格 | list_core_runtime_specs | ListCoreRuntimeSpecsRequest | ListCoreRuntimeSpecsResponse |
+| 运行时标签 | batch_create_core_runtime_tags | BatchCreateCoreRuntimeTagsRequest | BatchCreateCoreRuntimeTagsResponse |
+| 运行时标签 | batch_delete_core_runtime_tags | BatchDeleteCoreRuntimeTagsRequest | BatchDeleteCoreRuntimeTagsResponse |
+| 运行时标签 | list_core_runtime_tags | ListCoreRuntimeTagsRequest | ListCoreRuntimeTagsResponse |
+| 运行时标签 | list_all_core_runtime_tags | ListAllCoreRuntimeTagsRequest | ListAllCoreRuntimeTagsResponse |
+| 运行时标签 | list_core_runtime_by_tags | ListCoreRuntimeByTagsRequest | ListCoreRuntimeByTagsResponse |
+| 运行时标签 | show_core_runtime_nums_by_tags | ShowCoreRuntimeNumsByTagsRequest | ShowCoreRuntimeNumsByTagsResponse |
+| 访问方式标签 | batch_create_core_runtime_endpoint_tags | BatchCreateCoreRuntimeEndpointTagsRequest | BatchCreateCoreRuntimeEndpointTagsResponse |
+| 访问方式标签 | batch_delete_core_runtime_endpoint_tags | BatchDeleteCoreRuntimeEndpointTagsRequest | BatchDeleteCoreRuntimeEndpointTagsResponse |
+| 访问方式标签 | list_core_runtime_endpoint_tags | ListCoreRuntimeEndpointTagsRequest | ListCoreRuntimeEndpointTagsResponse |
+| 访问方式标签 | list_all_core_runtime_endpoint_tags | ListAllCoreRuntimeEndpointTagsRequest | ListAllCoreRuntimeEndpointTagsResponse |
+| 访问方式标签 | list_core_runtime_endpoint_by_tags | ListCoreRuntimeEndpointByTagsRequest | ListCoreRuntimeEndpointByTagsResponse |
+| 访问方式标签 | show_core_runtime_endpoint_nums_by_tags | ShowCoreRuntimeEndpointNumsByTagsRequest | ShowCoreRuntimeEndpointNumsByTagsResponse |
+
+字段说明、是否必选、取值范围请参见[API参考](https://support.huaweicloud.com/api-agentarts/agentarts_07_0001.html)中对应接口页。
+
+**创建 Agent 运行时**
+
+```python
+from agentarts.sdk.service import ControlPlaneClient
+from huaweicloudsdkagentarts.v1 import (
+    CreateCoreRuntimeRequest,
+    CreateCoreRuntimeRequestBody,
+)
+
+cp = ControlPlaneClient("cn-southwest-2")
+resp = cp.sync_client.create_core_runtime(
+    CreateCoreRuntimeRequest(
+        body=CreateCoreRuntimeRequestBody(name="your_agent_name")
+    )
+)
+print(resp.id)
+```
+
+`name` 在账号下唯一，以小写字母开头、小写字母或数字结尾，可包含小写字母、数字和中划线，长度 2-48 个字符。制品来源（`artifact_source`）、环境变量（`environment_variables`）、网络配置（`network_config`）等其他字段使用对应的模型类构造，请参见API参考。
+
+**查询 Agent 运行时列表**
+
+```python
+from huaweicloudsdkagentarts.v1 import ListCoreRuntimesRequest
+
+resp = cp.sync_client.list_core_runtimes(ListCoreRuntimesRequest(limit=10))
+print(resp.total)
+for item in resp.items or []:
+    print(item.id, item.name, item.status)
+```
+
+响应字段为 `total`（总数）与 `items`（运行时列表），列表项包含 `id`、`name`、`status`、`description`、`arch`、`created_at`、`updated_at`、`latest_version`、`agent_gateway_id`、`tags` 等字段。
+
+**按名称精确查询并删除**
+
+```python
+from huaweicloudsdkagentarts.v1 import DeleteCoreRuntimeRequest, ListCoreRuntimesRequest
+
+resp = cp.sync_client.list_core_runtimes(
+    ListCoreRuntimesRequest(name="your_agent_name", match_type="EXACT")
+)
+target = next(
+    (item for item in (resp.items or []) if item.name == "your_agent_name"),
+    None,
+)
+if target is not None:
+    cp.sync_client.delete_core_runtime(
+        DeleteCoreRuntimeRequest(runtime_id=target.id)
+    )
+```
+
+`match_type` 取值为 `EXACT`（精确匹配）或 `FUZZY`（模糊匹配），默认 `FUZZY`，与 `name` 参数配合使用。
+
+**获取 Agent 运行时详情**
+
+```python
+from huaweicloudsdkagentarts.v1 import ShowCoreRuntimeRequest
+
+resp = cp.sync_client.show_core_runtime(
+    ShowCoreRuntimeRequest(runtime_id="your_runtime_id")
+)
+print(resp.name, resp.status, resp.latest_version)
+```
+
+可选参数 `version` 用于查询指定版本的详情，不指定时返回最新版本。
+
+**更新 Agent 运行时**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    UpdateCoreRuntimeRequest,
+    UpdateCoreRuntimeRequestBody,
+)
+
+resp = cp.sync_client.update_core_runtime(
+    UpdateCoreRuntimeRequest(
+        runtime_id="your_runtime_id",
+        body=UpdateCoreRuntimeRequestBody(description="新的描述"),
+    )
+)
+print(resp.latest_version)
+```
+
+**创建访问方式**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    CreateCoreRuntimeEndpointRequest,
+    CreateCoreRuntimeEndpointRequestBody,
+)
+
+resp = cp.sync_client.create_core_runtime_endpoint(
+    CreateCoreRuntimeEndpointRequest(
+        runtime_id="your_runtime_id",
+        body=CreateCoreRuntimeEndpointRequestBody(name="default"),
+    )
+)
+print(resp.id)
+```
+
+可通过 `target_version_name` 指定目标版本，通过 `routing_config` 配置版本流量权重，请参见API参考。
+
+**查询访问方式列表**
+
+```python
+from huaweicloudsdkagentarts.v1 import ListCoreRuntimeEndpointsRequest
+
+resp = cp.sync_client.list_core_runtime_endpoints(
+    ListCoreRuntimeEndpointsRequest(runtime_id="your_runtime_id", limit=10)
+)
+print(resp.total)
+for item in resp.items or []:
+    print(item.id, item.name, item.target_version_name)
+```
+
+**删除访问方式**
+
+```python
+from huaweicloudsdkagentarts.v1 import DeleteCoreRuntimeEndpointRequest
+
+cp.sync_client.delete_core_runtime_endpoint(
+    DeleteCoreRuntimeEndpointRequest(
+        runtime_id="your_runtime_id",
+        endpoint_id="your_endpoint_id",
+    )
+)
+```
+
+访问方式的查询详情（`show_core_runtime_endpoint`）与更新（`update_core_runtime_endpoint`）同样使用 `runtime_id` 与 `endpoint_id` 参数。
+
+**查询版本列表与运行时规格**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    ListCoreRuntimeVersionsRequest,
+    ListCoreRuntimeSpecsRequest,
+)
+
+resp = cp.sync_client.list_core_runtime_versions(
+    ListCoreRuntimeVersionsRequest(runtime_id="your_runtime_id", limit=10)
+)
+print(resp.total)
+for item in resp.items or []:
+    print(item.version)
+
+specs_resp = cp.sync_client.list_core_runtime_specs(ListCoreRuntimeSpecsRequest())
+for spec in specs_resp.specs or []:
+    print(spec.cpu_milli_cores, spec.memory_size)
+```
+
+**为 Agent 运行时添加标签**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    BatchCreateCoreRuntimeTagsRequest,
+    BatchCreateCoreRuntimeTagsRequestBody,
+    CoreRunTagForPostTMS,
+)
+
+cp.sync_client.batch_create_core_runtime_tags(
+    BatchCreateCoreRuntimeTagsRequest(
+        runtime_id="your_runtime_id",
+        body=BatchCreateCoreRuntimeTagsRequestBody(
+            tags=[CoreRunTagForPostTMS(key="env", value="prod")]
+        ),
+    )
+)
+```
+
+删除标签使用 `batch_delete_core_runtime_tags`；查询单个运行时的标签使用 `list_core_runtime_tags`；查询账号下所有运行时标签使用 `list_all_core_runtime_tags`；按标签过滤运行时使用 `list_core_runtime_by_tags`；按标签统计运行时数量使用 `show_core_runtime_nums_by_tags`。访问方式标签方法与运行时标签方法一一对应，资源 ID 参数为 `endpoint_id`，方法清单见表2。
+
+Agent 调用（`invoke_agent`）、命令执行（`exec_command`）、文件上传下载（`upload_files`/`download_files`）、会话管理（`start_session`/`stop_session`）等数据面方法，以及本文介绍的 `AgentArtsRuntimeApp` 服务端能力的调用方式不变，无需修改。
 
 ## AgentArtsRuntimeApp 类
 
