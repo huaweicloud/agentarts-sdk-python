@@ -1,4 +1,10 @@
-"""Temporary supplement subclasses for the generated AgentArts control-plane models.
+"""INTERNAL module — temporary supplement subclasses for the generated control-plane models.
+
+This module is NOT part of the public API (it is not exported from
+``agentarts.sdk.service``). Callers never construct these classes: the SDK's
+operations (CLI, deploy/invoke, memory/gateway commands) apply the adaptation
+internally before handing requests to ``ControlPlaneClient``. Do not reference
+this module from user guides or user code.
 
 Mechanism (the ONLY approved one): where an upstream generated class cannot carry
 a field the CLI needs, subclass it and override BOTH ``openapi_types`` and
@@ -28,20 +34,16 @@ reason.
 from __future__ import annotations
 
 from huaweicloudsdkagentarts.v1 import (
+    CoreRunInvokeConfig,
     CoreRunInvokeConfigResp,
     CoreRunRuntimeVersion,
-    CreateCoreRuntimeRequestBodyInvokeConfig,
     CreateCoreRuntimeResponse,
     ShowCoreRuntimeResponse,
-    UpdateCoreRunInvokeConfig,
-    UpdateCoreRuntimeRequestBody,
     UpdateCoreRuntimeResponse,
 )
 
 __all__ = [
     "CreateCoreRuntimeInvokeConfigSupplement",
-    "UpdateCoreRunInvokeConfigSupplement",
-    "UpdateCoreRuntimeRequestBodySupplement",
     "CoreRunInvokeConfigRespSupplement",
     "CoreRunRuntimeVersionSupplement",
     "ShowCoreRuntimeResponseSupplement",
@@ -53,108 +55,28 @@ __all__ = [
 # --- request side -------------------------------------------------------------
 
 
-class CreateCoreRuntimeInvokeConfigSupplement(CreateCoreRuntimeRequestBodyInvokeConfig):
+class CreateCoreRuntimeInvokeConfigSupplement(CoreRunInvokeConfig):
     """Create-side ``invoke_config``.
 
-    Upstream gap (3.1.225): ``CreateCoreRuntimeRequestBodyInvokeConfig`` only
-    declares ``url_match_type``; ``port`` / ``protocol`` / ``file_transfer_config``
-    are missing, so a typed create would silently drop them. (Note: this is the
-    inverse of the Java gap — Python's create class has url_match_type but lacks
-    the other three.)
+    3.1.226 retyped ``CreateCoreRuntimeRequestBody.invoke_config`` to
+    ``CoreRunInvokeConfig`` (``port`` / ``protocol`` / ``file_transfer_config``)
+    and deleted the old ``CreateCoreRuntimeRequestBodyInvokeConfig``.
+    ``url_match_type`` is still missing upstream, so a typed create would
+    silently drop it; it is the only field this subclass adds.
 
-    Temporary: upstream has not released these fields; added so the change can go
+    Temporary: upstream has not released this field; added so the change can go
     to test (转测); still goes through ControlPlaneClient; DELETE once upstream
     catches up.
     """
 
-    openapi_types = {
-        **CreateCoreRuntimeRequestBodyInvokeConfig.openapi_types,
-        "port": "int",
-        "protocol": "str",
-        "file_transfer_config": "CoreRunFileTransferConfig",
-    }
-    attribute_map = {
-        **CreateCoreRuntimeRequestBodyInvokeConfig.attribute_map,
-        "port": "port",
-        "protocol": "protocol",
-        "file_transfer_config": "file_transfer_config",
-    }
+    openapi_types = {**CoreRunInvokeConfig.openapi_types, "url_match_type": "str"}
+    attribute_map = {**CoreRunInvokeConfig.attribute_map, "url_match_type": "url_match_type"}
 
-    def __init__(self, port=None, protocol=None, file_transfer_config=None, **kwargs):
+    def __init__(self, url_match_type=None, **kwargs):
         super().__init__(**kwargs)
-        self._port = None
-        self._protocol = None
-        self._file_transfer_config = None
-        if port is not None:
-            self.port = port
-        if protocol is not None:
-            self.protocol = protocol
-        if file_transfer_config is not None:
-            self.file_transfer_config = file_transfer_config
-
-    @property
-    def port(self):
-        return self._port
-
-    @port.setter
-    def port(self, port):
-        self._port = port
-
-    @property
-    def protocol(self):
-        return self._protocol
-
-    @protocol.setter
-    def protocol(self, protocol):
-        self._protocol = protocol
-
-    @property
-    def file_transfer_config(self):
-        return self._file_transfer_config
-
-    @file_transfer_config.setter
-    def file_transfer_config(self, file_transfer_config):
-        self._file_transfer_config = file_transfer_config
-
-
-class UpdateCoreRunInvokeConfigSupplement(UpdateCoreRunInvokeConfig):
-    """Update-side ``invoke_config``.
-
-    Upstream gap (3.1.225): ``UpdateCoreRunInvokeConfig`` declares only ``port`` /
-    ``protocol``; ``file_transfer_config`` and ``url_match_type`` are missing.
-
-    Temporary: upstream has not released these fields; added so the change can go
-    to test (转测); still goes through ControlPlaneClient; DELETE once upstream
-    catches up.
-    """
-
-    openapi_types = {
-        **UpdateCoreRunInvokeConfig.openapi_types,
-        "file_transfer_config": "CoreRunFileTransferConfig",
-        "url_match_type": "str",
-    }
-    attribute_map = {
-        **UpdateCoreRunInvokeConfig.attribute_map,
-        "file_transfer_config": "file_transfer_config",
-        "url_match_type": "url_match_type",
-    }
-
-    def __init__(self, file_transfer_config=None, url_match_type=None, **kwargs):
-        super().__init__(**kwargs)
-        self._file_transfer_config = None
         self._url_match_type = None
-        if file_transfer_config is not None:
-            self.file_transfer_config = file_transfer_config
         if url_match_type is not None:
             self.url_match_type = url_match_type
-
-    @property
-    def file_transfer_config(self):
-        return self._file_transfer_config
-
-    @file_transfer_config.setter
-    def file_transfer_config(self, file_transfer_config):
-        self._file_transfer_config = file_transfer_config
 
     @property
     def url_match_type(self):
@@ -165,78 +87,12 @@ class UpdateCoreRunInvokeConfigSupplement(UpdateCoreRunInvokeConfig):
         self._url_match_type = url_match_type
 
 
-class UpdateCoreRuntimeRequestBodySupplement(UpdateCoreRuntimeRequestBody):
-    """Update request body.
-
-    Upstream gap (3.1.225): ``UpdateCoreRuntimeRequestBody`` lacks
-    ``network_config`` and ``agent_gateway_id`` (the create body has them). It also
-    lacks ``arch``, which the previous client forwarded on update via ``**extra``;
-    it is preserved here so the migrated update sends every field it sent.
-
-    Temporary: upstream has not released these fields; added so the change can go
-    to test (转测); still goes through ControlPlaneClient; DELETE once upstream
-    catches up.
-    """
-
-    openapi_types = {
-        **UpdateCoreRuntimeRequestBody.openapi_types,
-        "network_config": "CoreRunOutboundNetwork",
-        "agent_gateway_id": "str",
-        "arch": "str",
-    }
-    attribute_map = {
-        **UpdateCoreRuntimeRequestBody.attribute_map,
-        "network_config": "network_config",
-        "agent_gateway_id": "agent_gateway_id",
-        "arch": "arch",
-    }
-
-    def __init__(self, network_config=None, agent_gateway_id=None, arch=None, **kwargs):
-        super().__init__(**kwargs)
-        self._network_config = None
-        self._agent_gateway_id = None
-        self._arch = None
-        if network_config is not None:
-            self.network_config = network_config
-        if agent_gateway_id is not None:
-            self.agent_gateway_id = agent_gateway_id
-        if arch is not None:
-            self.arch = arch
-
-    @property
-    def network_config(self):
-        return self._network_config
-
-    @network_config.setter
-    def network_config(self, network_config):
-        self._network_config = network_config
-
-    @property
-    def agent_gateway_id(self):
-        return self._agent_gateway_id
-
-    @agent_gateway_id.setter
-    def agent_gateway_id(self, agent_gateway_id):
-        self._agent_gateway_id = agent_gateway_id
-
-    @property
-    def arch(self):
-        return self._arch
-
-    @arch.setter
-    def arch(self, arch):
-        self._arch = arch
-
-
-# --- response side ------------------------------------------------------------
-
-
 class CoreRunInvokeConfigRespSupplement(CoreRunInvokeConfigResp):
     """``version_detail.invoke_config`` on show/create/update responses.
 
-    Upstream gap (3.1.225): ``CoreRunInvokeConfigResp`` lacks ``access_endpoint``,
-    which the CLI reads for data-plane endpoint auto-discovery and the deploy
-    summary panel.
+    Upstream gap (3.1.226): ``CoreRunInvokeConfigResp`` now declares
+    ``url_match_type`` but still lacks ``access_endpoint``, which the CLI reads
+    for data-plane endpoint auto-discovery and the deploy summary panel.
 
     Temporary: upstream has not released this field; added so the change can go to
     test (转测); still goes through ControlPlaneClient; DELETE once upstream catches
@@ -284,7 +140,10 @@ class ShowCoreRuntimeResponseSupplement(ShowCoreRuntimeResponse):
     """Show response whose ``version_detail.invoke_config`` carries access_endpoint.
 
     Upstream gap (3.1.225): see CoreRunInvokeConfigRespSupplement. Used as the
-    swapped ``response_type`` for ``_show_core_runtime_http_info``.
+    swapped ``response_type`` for ``_show_core_runtime_http_info``. 3.1.226 added
+    a top-level ``access_endpoint`` but still not the nested one, so the nested
+    field stays and this class also declares the top-level field as the fallback
+    read in ``_access_endpoint_of`` for environments pinned to 3.1.225.
 
     Temporary: upstream has not released this field; added so the change can go to
     test (转测); still goes through ControlPlaneClient; DELETE once upstream catches
@@ -294,7 +153,26 @@ class ShowCoreRuntimeResponseSupplement(ShowCoreRuntimeResponse):
     openapi_types = {
         **ShowCoreRuntimeResponse.openapi_types,
         "version_detail": CoreRunRuntimeVersionSupplement,
+        "access_endpoint": "str",
     }
+    attribute_map = {
+        **ShowCoreRuntimeResponse.attribute_map,
+        "access_endpoint": "access_endpoint",
+    }
+
+    def __init__(self, access_endpoint=None, **kwargs):
+        super().__init__(**kwargs)
+        self._access_endpoint = None
+        if access_endpoint is not None:
+            self.access_endpoint = access_endpoint
+
+    @property
+    def access_endpoint(self):
+        return self._access_endpoint
+
+    @access_endpoint.setter
+    def access_endpoint(self, access_endpoint):
+        self._access_endpoint = access_endpoint
 
 
 class CreateCoreRuntimeResponseSupplement(CreateCoreRuntimeResponse):

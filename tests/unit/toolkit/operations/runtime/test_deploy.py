@@ -249,24 +249,24 @@ class TestCreateUpdateDecision:
                           "file_transfer_config": {"enabled": False},
                           "url_match_type": "ACCURATE_MATCH"}
 
-    def test_update_invoke_config_carries_supplement_fields(self, harness):
+    def test_update_invoke_config_sends_only_upstream_fields(self, harness):
+        # Aligned with the upstream update definition: port/protocol only.
         api = harness.install(FakeApi(harness.binder, items=[{"id": "rt-9", "name": "test-agent"}]))
         create_agentarts_runtime("test-agent", IMAGE, REGION)
         invoke = sent_body(api)["invoke_config"]
-        assert invoke["file_transfer_config"] == {"enabled": False}
-        assert invoke["url_match_type"] == "ACCURATE_MATCH"
-        assert invoke["port"] == 8080
-        assert invoke["protocol"] == "HTTP"
+        assert invoke == {"port": 8080, "protocol": "HTTP"}
 
-    def test_update_body_carries_network_and_gateway(self, harness):
+    def test_update_body_omits_create_only_fields(self, harness):
+        # network_config/agent_gateway_id/arch exist on the create body only upstream.
         from agentarts.toolkit.utils.runtime.config import NetworkConfig
         api = harness.install(FakeApi(harness.binder, items=[{"id": "rt-9", "name": "test-agent"}]))
         agent_config = AgentArtsConfig(runtime=AgentArtsRuntimeConfig(
             network_config=NetworkConfig(network_mode="PUBLIC"), agent_gateway_id="gw-1"))
         create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
         body = sent_body(api)
-        assert body["network_config"] == {"network_mode": "PUBLIC"}
-        assert body["agent_gateway_id"] == "gw-1"
+        assert "network_config" not in body
+        assert "agent_gateway_id" not in body
+        assert "arch" not in body
 
     def test_identity_placeholder_emits_iam_only(self, harness):
         api = harness.install(FakeApi(harness.binder))

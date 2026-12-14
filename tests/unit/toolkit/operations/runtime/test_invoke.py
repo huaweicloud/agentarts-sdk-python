@@ -418,14 +418,17 @@ NAME = "demo-agent"
 ACCESS = "https://rt-1.agentarts.cn-north-4.myhuaweicloud.com"
 
 
-def show_payload(enabled=True, access_endpoint=ACCESS):
+def show_payload(enabled=True, access_endpoint=ACCESS, top_level_access_endpoint=None):
     invoke = {"port": 8080, "protocol": "HTTP", "url_match_type": "ACCURATE_MATCH"}
     if enabled is not None:
         invoke["file_transfer_config"] = {"enabled": enabled}
     if access_endpoint is not None:
         invoke["access_endpoint"] = access_endpoint
-    return {"id": "rt-1", "name": NAME, "latest_version": "v1",
-            "version_detail": {"version": "v1", "invoke_config": invoke}}
+    payload = {"id": "rt-1", "name": NAME, "latest_version": "v1",
+               "version_detail": {"version": "v1", "invoke_config": invoke}}
+    if top_level_access_endpoint is not None:
+        payload["access_endpoint"] = top_level_access_endpoint
+    return payload
 
 
 @pytest.fixture(scope="module")
@@ -556,6 +559,21 @@ class TestGetDataEndpoint:
         monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
         cp_install(FakeControlApi(cp_binder, show=show_payload(access_endpoint="rt-1.example.com")))
         assert _get_data_endpoint(NAME, REGION) == "https://rt-1.example.com"
+
+    def test_top_level_access_endpoint_fallback(self, cp_install, cp_binder, monkeypatch):
+        # 3.1.226 declares access_endpoint on the show response itself; use it when the
+        # nested invoke_config value is absent.
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(
+            cp_binder, show=show_payload(access_endpoint=None, top_level_access_endpoint=ACCESS)))
+        assert _get_data_endpoint(NAME, REGION) == ACCESS
+
+    def test_top_level_access_endpoint_preferred(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(
+            cp_binder,
+            show=show_payload(top_level_access_endpoint="https://top-level.example.com")))
+        assert _get_data_endpoint(NAME, REGION) == "https://top-level.example.com"
 
     def test_show_http_error_propagates(self, cp_install, cp_binder, monkeypatch):
         monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)

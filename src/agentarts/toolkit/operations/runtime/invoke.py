@@ -162,16 +162,22 @@ def _show_runtime_detail(api, runtime_id: str):
 
 
 def _access_endpoint_of(detail) -> str | None:
-    """Read access_endpoint from a bound show response, guarding unset blocks."""
+    """Read access_endpoint from a bound show response, guarding unset blocks.
+
+    Upstream 3.1.226 declares ``access_endpoint`` on the show response itself but
+    still not on ``version_detail.invoke_config``; the service has been observed
+    returning the nested value, so prefer the documented top-level field and fall
+    back to the nested one.
+    """
     if detail is None:
         return None
+    top_level = getattr(detail, "access_endpoint", None)
+    if top_level:
+        return top_level
     version_detail = detail.version_detail
-    if version_detail is None:
-        return None
-    invoke_config = version_detail.invoke_config
-    if invoke_config is None:
-        return None
-    return invoke_config.access_endpoint
+    if version_detail is not None and version_detail.invoke_config is not None:
+        return version_detail.invoke_config.access_endpoint
+    return None
 
 
 def _check_file_transfer_enabled(

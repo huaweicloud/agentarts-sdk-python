@@ -11,14 +11,11 @@ import simplejson as json
 from huaweicloudsdkagentarts.v1 import (
     AgentArtsClient,
     CoreRunFileTransferConfig,
+    CoreRunInvokeConfig,
     CoreRunInvokeConfigResp,
-    CoreRunOutboundNetwork,
     CreateCoreRuntimeRequestBody,
-    CreateCoreRuntimeRequestBodyInvokeConfig,
     ShowCoreRuntimeRequest,
     ShowCoreRuntimeResponse,
-    UpdateCoreRunInvokeConfig,
-    UpdateCoreRuntimeRequestBody,
     model,
 )
 from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
@@ -28,8 +25,6 @@ from agentarts.sdk.service.control_plane_supplement import (
     CreateCoreRuntimeInvokeConfigSupplement,
     CreateCoreRuntimeResponseSupplement,
     ShowCoreRuntimeResponseSupplement,
-    UpdateCoreRunInvokeConfigSupplement,
-    UpdateCoreRuntimeRequestBodySupplement,
     UpdateCoreRuntimeResponseSupplement,
 )
 
@@ -71,57 +66,14 @@ def test_create_invoke_supplement_serializes_all_four_fields():
 
 
 def test_create_invoke_plain_class_omits_gap_fields():
-    # Negative control: the generated create class only declares url_match_type.
-    plain = CreateCoreRuntimeRequestBodyInvokeConfig(url_match_type="ACCURATE_MATCH")
-    plain.port = 8080  # even a force-set attribute must not serialize
-    plain.protocol = "HTTP"
-    out = sanitize_for_serialization(plain)
-    assert out == {"url_match_type": "ACCURATE_MATCH"}
-    assert "port" not in out
-    assert "protocol" not in out
-    assert "file_transfer_config" not in out
-
-
-def test_update_invoke_supplement_serializes_gap_fields():
-    sup = UpdateCoreRunInvokeConfigSupplement(
-        port=8080, protocol="HTTP",
-        file_transfer_config=CoreRunFileTransferConfig(enabled=True),
-        url_match_type="PREFIX_MATCH",
-    )
-    out = sanitize_for_serialization(sup)
-    assert out["file_transfer_config"] == {"enabled": True}
-    assert out["url_match_type"] == "PREFIX_MATCH"
-    assert out["port"] == 8080
-    assert out["protocol"] == "HTTP"
-
-
-def test_update_invoke_plain_class_omits_gap_fields():
-    plain = UpdateCoreRunInvokeConfig(port=8080, protocol="HTTP")
+    # Negative control: the generated create class (CoreRunInvokeConfig since
+    # 3.1.226) declares only port/protocol/file_transfer_config.
+    plain = CoreRunInvokeConfig(port=8080, protocol="HTTP")
+    plain.url_match_type = "ACCURATE_MATCH"  # even a force-set attribute must not serialize
     out = sanitize_for_serialization(plain)
     assert out == {"port": 8080, "protocol": "HTTP"}
-    assert "file_transfer_config" not in out
     assert "url_match_type" not in out
-
-
-def test_update_body_supplement_serializes_network_gateway_arch():
-    sup = UpdateCoreRuntimeRequestBodySupplement(
-        description="d",
-        network_config=CoreRunOutboundNetwork(network_mode="PUBLIC"),
-        agent_gateway_id="gw-1",
-        arch="arm64",
-    )
-    out = sanitize_for_serialization(sup)
-    assert out["network_config"] == {"network_mode": "PUBLIC"}
-    assert out["agent_gateway_id"] == "gw-1"
-    assert out["arch"] == "arm64"
-
-
-def test_update_body_plain_class_omits_gap_fields():
-    plain = UpdateCoreRuntimeRequestBody(description="d")
-    out = sanitize_for_serialization(plain)
-    assert "network_config" not in out
-    assert "agent_gateway_id" not in out
-    assert "arch" not in out
+    assert "file_transfer_config" not in out
 
 
 def test_bind_invoke_dict_to_supplement_preserves_fields(binder):
@@ -130,16 +82,11 @@ def test_bind_invoke_dict_to_supplement_preserves_fields(binder):
         "url_match_type": "ACCURATE_MATCH", "port": 8080, "protocol": "HTTP",
         "file_transfer_config": {"enabled": False},
     }
-    updated = binder._deserialize(INVOKE_DICT, UpdateCoreRunInvokeConfigSupplement)
-    out = sanitize_for_serialization(updated)
-    assert out["file_transfer_config"] == {"enabled": False}
-    assert out["url_match_type"] == "ACCURATE_MATCH"
-
 
 def test_construct_body_with_bound_invoke_supplement_keeps_fields(binder):
     # Binding sub-configs separately and constructing the body with the bound
     # instance preserves the supplement fields (the body's declared nested type
-    # is the plain class, which would drop them if the whole dict were bound).
+    # lacks url_match_type, which would drop it if the whole dict were bound).
     invoke = binder._deserialize(INVOKE_DICT, CreateCoreRuntimeInvokeConfigSupplement)
     body = CreateCoreRuntimeRequestBody(name="demo-agent", invoke_config=invoke)
     out = sanitize_for_serialization(body)
@@ -149,13 +96,17 @@ def test_construct_body_with_bound_invoke_supplement_keeps_fields(binder):
     }
 
 
-def test_binding_whole_body_dict_to_plain_class_drops_invoke_gap_fields(binder):
+def test_binding_whole_body_dict_to_plain_class_drops_supplement_fields(binder):
     # Documents WHY deploy binds invoke_config separately: the plain create body
-    # re-binds invoke_config to the deficient generated type.
+    # re-binds invoke_config to the deficient generated type, which drops at least
+    # one field the supplement preserves (3.1.225 drops port/protocol/
+    # file_transfer_config; 3.1.226 drops url_match_type).
     body = binder._deserialize({"name": "demo-agent", "invoke_config": INVOKE_DICT},
                                CreateCoreRuntimeRequestBody)
-    out = sanitize_for_serialization(body)
-    assert out["invoke_config"] == {"url_match_type": "ACCURATE_MATCH"}
+    plain = sanitize_for_serialization(body)["invoke_config"]
+    full = sanitize_for_serialization(
+        binder._deserialize(INVOKE_DICT, CreateCoreRuntimeInvokeConfigSupplement))
+    assert set(plain) < set(full)
 
 
 def test_binding_does_not_mutate_source_dict(binder):
@@ -195,6 +146,15 @@ def test_response_supplement_binds_access_endpoint(binder, supplement_cls):
     assert invoke.access_endpoint == "https://rt-1.agentarts.cn-southwest-2.myhuaweicloud.com"
     assert invoke.file_transfer_config.enabled is True
     assert "access_endpoint" in invoke.to_dict()
+
+
+def test_show_supplement_binds_top_level_access_endpoint(binder):
+    # 3.1.226 declares access_endpoint on the show response itself; the supplement
+    # exposes it on every supported upstream version for the fallback read.
+    payload = {"id": "rt-1", "access_endpoint": "https://top.example.com",
+               "version_detail": {"version": "v1", "invoke_config": {"port": 8080}}}
+    resp = binder._deserialize(payload, ShowCoreRuntimeResponseSupplement)
+    assert resp.access_endpoint == "https://top.example.com"
 
 
 def test_plain_response_class_does_not_bind_access_endpoint(binder):

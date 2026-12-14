@@ -110,6 +110,8 @@ def create_agentarts_runtime(
             CreateCoreRuntimeRequest,
             CreateCoreRuntimeRequestBody,
             ListCoreRuntimesRequest,
+            UpdateCoreRunInvokeConfig,
+            UpdateCoreRuntimeRequestBody,
             UpdateCoreRuntimeRequest,
         )
         from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
@@ -118,8 +120,6 @@ def create_agentarts_runtime(
         from agentarts.sdk.service.control_plane_supplement import (
             CreateCoreRuntimeInvokeConfigSupplement,
             CreateCoreRuntimeResponseSupplement,
-            UpdateCoreRunInvokeConfigSupplement,
-            UpdateCoreRuntimeRequestBodySupplement,
             UpdateCoreRuntimeResponseSupplement,
         )
 
@@ -233,8 +233,13 @@ def create_agentarts_runtime(
 
         if existing is not None:
             operation = "update_core_runtime"
-            invoke_update = api._deserialize(invoke_config, UpdateCoreRunInvokeConfigSupplement)
-            body = UpdateCoreRuntimeRequestBodySupplement(
+            # Aligned with the upstream update definition: only port/protocol are sent, and
+            # network_config/agent_gateway_id/arch are create-only (not sent on update).
+            invoke_update = UpdateCoreRunInvokeConfig(
+                port=invoke_config.get("port"),
+                protocol=invoke_config.get("protocol"),
+            )
+            body = UpdateCoreRuntimeRequestBody(
                 description=agent_description,
                 artifact_source=artifact_source,
                 environment_variables=environment_variables,
@@ -244,9 +249,6 @@ def create_agentarts_runtime(
                 tags=tags,
                 execution_agency_name=execution_agency_name,
                 lifecycle_config=lifecycle,
-                network_config=network,
-                agent_gateway_id=agent_gateway_id,
-                arch=arch,
             )
             request = UpdateCoreRuntimeRequest(runtime_id=existing.id, body=body)
             http_info = AgentArtsClient._update_core_runtime_http_info(request)
