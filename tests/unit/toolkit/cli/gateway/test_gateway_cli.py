@@ -335,6 +335,20 @@ def test_create_gateway_agency_conflict_is_tolerated(harness, monkeypatch):
     assert texts(harness, "success")[0] == "Gateway created successfully:"
 
 
+def test_create_gateway_agency_error_with_409_in_request_id_fails(harness, monkeypatch):
+    harness.install(FakeApi(CREATE_OK))
+    monkeypatch.setattr(
+        "agentarts.sdk.service.iam_client.IAMClient",
+        lambda **k: FakeIAM(RuntimeError("request id req-409-x failed")),
+    )
+    run(harness, ["create", "--name", "n"])
+    assert harness.messages == [(
+        "error",
+        "Failed to create agency with policy. Please provide a valid agency_name parameter. "
+        "Error: request id req-409-x failed",
+    )]
+
+
 def test_create_gateway_agency_failure_message(harness, monkeypatch):
     harness.install(FakeApi(CREATE_OK))
     monkeypatch.setattr(

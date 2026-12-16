@@ -19,6 +19,7 @@ needed for the gateway models.
 """
 
 import json
+import re
 from typing import Annotated, Any
 
 import typer
@@ -139,15 +140,25 @@ def _ensure_agency_name(verify_ssl: bool) -> str:
             policy_name="AgentArtsCoreGatewayIdentityAgencyPolicy"
         )
     except Exception as e:
-        # A 409 Conflict means the agency already exists with the right policy.
-        if "409" not in str(e):
+        # A real 409 Conflict means the agency already exists with the right policy.
+        if not _is_agency_conflict(e):
             msg = (
                 f"Failed to create agency with policy. Please provide a valid agency_name parameter. "
                 f"Error: {e!s}"
             )
-            raise ValueError(msg)
+            raise ValueError(msg) from e
 
     return agency_name
+
+
+def _is_agency_conflict(error: BaseException) -> bool:
+    """True only for a real 409 Conflict, not for a 409 appearing in a request id."""
+    status = getattr(error, "status_code", None)
+    if status is None:
+        status = getattr(error, "http_status_code", None)
+    if status == 409:
+        return True
+    return re.search(r"\b409\s+Conflict\b", str(error), re.IGNORECASE) is not None
 
 
 def _format_output(data) -> str:
