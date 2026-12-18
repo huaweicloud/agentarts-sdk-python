@@ -267,7 +267,7 @@ resp = cp.sync_client.create_core_space(
         body=CreateCoreSpaceRequestBody(name="your_space_name")
     )
 )
-print(resp.body)
+print(resp)
 ```
 
 **查询记忆空间列表**
@@ -289,8 +289,8 @@ from huaweicloudsdkagentarts.v1 import ListCoreSpaceMemoriesRequest
 resp = cp.sync_client.list_core_space_memories(
     ListCoreSpaceMemoriesRequest(space_id="your_space_id", limit=10)
 )
-print(resp.body.total)
-for item in resp.body.items or []:
+print(resp.total)
+for item in resp.items or []:
     print(item)
 ```
 

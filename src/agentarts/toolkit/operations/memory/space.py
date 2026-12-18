@@ -6,12 +6,14 @@ generated ``AgentArtsClient``): ``create_core_space_api_key`` + ``create_core_sp
 Data-plane memory operations (API-Key auth) are NOT handled here and are left on
 the existing ``MemoryClient`` data plane.
 
-Generated space create/show/update responses expose the space via ``.body``
-(a ``CoreSpace``); the upstream binder maps a flat payload onto ``body`` too, so
-reading ``response.body`` reproduces the legacy flat ``SpaceInfo`` parsing. The
-request bodies declare every field the legacy client sent; nested user JSON
-(network_access, customized strategies, tags) is assigned as-is and the upstream
-serializer passes it through unchanged. No supplement classes are required.
+Generated space create/show/update responses (``CreateCoreSpaceResponse``,
+``ShowCoreSpaceResponse``, ``UpdateCoreSpaceResponse``) declare the space fields
+on the response itself since upstream 3.1.227, which dropped the earlier
+``body`` wrapper, so the response object is what the legacy flat ``SpaceInfo``
+parsing consumes. The request bodies declare every field the legacy client sent;
+nested user JSON (network_access, customized strategies, tags) is assigned as-is
+and the upstream serializer passes it through unchanged. No supplement classes
+are required.
 """
 
 import logging
@@ -88,9 +90,9 @@ def _space_info_to_dict(space: SpaceInfo) -> dict[str, Any]:
     }
 
 
-def _body_to_space_info(body) -> SpaceInfo:
-    """Map a generated CoreSpace response body to the legacy SpaceInfo."""
-    return SpaceInfo.from_dict(sanitize_for_serialization(body) if body is not None else {})
+def _response_to_space_info(response) -> SpaceInfo:
+    """Map a generated space response (space fields declared on the response) to SpaceInfo."""
+    return SpaceInfo.from_dict(sanitize_for_serialization(response) if response is not None else {})
 
 
 def create_space(
@@ -175,7 +177,7 @@ def create_space(
         request = CreateCoreSpaceRequest(body=body)
         response = _invoke(control, "create_core_space", lambda: api.create_core_space(request))
 
-        space = _body_to_space_info(response.body)
+        space = _response_to_space_info(response)
         # Preserve the legacy injection of the plaintext key and its id.
         space.api_key = api_key
         space.api_key_id = api_key_id
@@ -221,7 +223,7 @@ def get_space(
             "show_core_space",
             lambda: api.show_core_space(ShowCoreSpaceRequest(space_id=space_id)),
         )
-        space_dict = _space_info_to_dict(_body_to_space_info(response.body))
+        space_dict = _space_info_to_dict(_response_to_space_info(response))
 
         logger.info(f"Retrieved space: {space_id}")
         return SpaceResult(
@@ -338,7 +340,7 @@ def update_space(
         )
         request = UpdateCoreSpaceRequest(space_id=space_id, body=body)
         response = _invoke(control, "update_core_space", lambda: api.update_core_space(request))
-        space_dict = _space_info_to_dict(_body_to_space_info(response.body))
+        space_dict = _space_info_to_dict(_response_to_space_info(response))
 
         logger.info(f"Space updated successfully: {space_id}")
         return SpaceResult(

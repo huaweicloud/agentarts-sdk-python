@@ -1,10 +1,11 @@
 """Memory space operations (management plane) after migrating to the raw
 control-plane channel.
 
-The generated client is faked, so no network access occurs. Assertions cover the
-SpaceResult/SpaceListResult return values, the exact user-facing error text, and
-the generated request fields (the payload the legacy client sent). Data-plane
-memory operations are out of scope here.
+The generated client is faked, so no network access occurs; the space responses
+are built from the service's flat JSON with the real upstream binder. Assertions
+cover the SpaceResult/SpaceListResult return values, the exact user-facing error
+text, and the generated request fields (the payload the legacy client sent).
+Data-plane memory operations are out of scope here.
 """
 
 import logging
@@ -12,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from huaweicloudsdkagentarts.v1 import (
-    CoreSpace,
+    AgentArtsClient,
     CoreSpaceSummary,
     CreateCoreSpaceApiKeyResponse,
     CreateCoreSpaceResponse,
@@ -20,6 +21,7 @@ from huaweicloudsdkagentarts.v1 import (
     ListCoreSpacesResponse,
     ShowCoreSpaceResponse,
     UpdateCoreSpaceResponse,
+    model,
 )
 from huaweicloudsdkcore.exceptions.exceptions import ClientRequestException, SdkError
 
@@ -28,11 +30,38 @@ from agentarts.toolkit.operations.memory import space as space_mod
 
 REGION = "cn-southwest-2"
 
+# The flat JSON the service returns for a space. Upstream 3.1.227 declares these
+# fields on show/create/update responses themselves (no ``body`` wrapper).
+SPACE_PAYLOAD = {
+    "id": "sp-1",
+    "name": "n",
+    "status": "ACTIVE",
+    "message_ttl_hours": 168,
+    "memory_extract_enabled": False,
+}
+
+
+@pytest.fixture(scope="module")
+def binder():
+    """A real AgentArtsClient deserializer without credentials/network."""
+    client = object.__new__(AgentArtsClient)
+    client.model_package = model
+    return client
+
 
 class FakeApi:
-    def __init__(self, responses=None, error=None):
+    """Fakes only the network.
+
+    ``payloads`` maps a method to ``(response class, JSON)``; the JSON is bound
+    with the real upstream binder, exactly as the generated client does, so the
+    operations receive generated response classes built from the wire format.
+    """
+
+    def __init__(self, responses=None, error=None, payloads=None, binder=None):
         self.calls = []
         self._responses = responses or {}
+        self._payloads = payloads or {}
+        self._binder = binder
         self._error = error
 
     def __getattr__(self, name):
@@ -40,6 +69,9 @@ class FakeApi:
             self.calls.append((name, request))
             if self._error is not None:
                 raise self._error
+            if name in self._payloads:
+                response_cls, payload = self._payloads[name]
+                return self._binder._deserialize(payload, response_cls)
             return self._responses.get(name)
         return _call
 
@@ -58,16 +90,28 @@ def install(monkeypatch):
     return _install
 
 
-def _key_responses():
-    return {
-        "create_core_space_api_key": CreateCoreSpaceApiKeyResponse(id="key-1", api_key="secret"),
-        "create_core_space": CreateCoreSpaceResponse(
-            body=CoreSpace(id="sp-1", name="n", status="ACTIVE", message_ttl_hours=168)),
-    }
+def _key_responses(binder):
+    return FakeApi(
+        binder=binder,
+        payloads={
+            "create_core_space_api_key": (
+                CreateCoreSpaceApiKeyResponse, {"id": "key-1", "api_key": "secret"}),
+            "create_core_space": (CreateCoreSpaceResponse, SPACE_PAYLOAD),
+        },
+    )
 
 
-def test_create_space_success(install):
-    api = install(FakeApi(_key_responses()))
+@pytest.mark.parametrize("response_cls", [
+    CreateCoreSpaceResponse, ShowCoreSpaceResponse, UpdateCoreSpaceResponse,
+])
+def test_space_responses_declare_space_fields_without_body(response_cls):
+    # The operations read the space from the response object itself.
+    assert "body" not in response_cls.openapi_types
+    assert {"id", "name", "status", "message_ttl_hours"} <= set(response_cls.openapi_types)
+
+
+def test_create_space_success(install, binder):
+    api = install(_key_responses(binder))
     result = space_mod.create_space(name="n", region=REGION)
 
     assert result.success is True
@@ -85,8 +129,8 @@ def test_create_space_success(install):
     assert body.network_access == {"public_access_enable": True}
 
 
-def test_create_space_private_network(install):
-    api = install(FakeApi(_key_responses()))
+def test_create_space_private_network(install, binder):
+    api = install(_key_responses(binder))
     space_mod.create_space(
         name="n", public_access_enable=False,
         private_vpc_id="vpc-1", private_subnet_id="subnet-1", region=REGION)
@@ -107,9 +151,11 @@ def test_create_space_failure(install):
     assert result.error == "[AGENTARTS.0001] HTTP 400: bad request"
 
 
-def test_get_space_success(install):
-    api = install(FakeApi({"show_core_space": ShowCoreSpaceResponse(
-        body=CoreSpace(id="sp-1", name="n", status="ACTIVE", message_ttl_hours=168))}))
+def test_get_space_success(install, binder):
+    api = install(FakeApi(
+        binder=binder,
+        payloads={"show_core_space": (ShowCoreSpaceResponse, SPACE_PAYLOAD)},
+    ))
     result = space_mod.get_space(space_id="sp-1", region=REGION)
 
     assert result.success is True
@@ -148,9 +194,11 @@ def test_list_spaces_failure(install):
     assert result.error == "[DENY] HTTP 403: forbidden"
 
 
-def test_update_space_success(install):
-    api = install(FakeApi({"update_core_space": UpdateCoreSpaceResponse(
-        body=CoreSpace(id="sp-1", name="n", status="ACTIVE", message_ttl_hours=336))}))
+def test_update_space_success(install, binder):
+    api = install(FakeApi(
+        binder=binder,
+        payloads={"update_core_space": (UpdateCoreSpaceResponse, {**SPACE_PAYLOAD, "message_ttl_hours": 336})},
+    ))
     result = space_mod.update_space(
         space_id="sp-1", message_ttl_hours=336, enable_memory_extract=True, region=REGION)
 

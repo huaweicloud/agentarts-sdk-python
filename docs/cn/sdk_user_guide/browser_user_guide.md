@@ -262,7 +262,7 @@ resp = cp.sync_client.show_core_browser_profile(
         x_hw_agentarts_browser_profile_id="your_profile_id"
     )
 )
-print(resp.body.id, resp.body.name)
+print(resp.id, resp.name)
 ```
 
 请求参数 `x_hw_agentarts_browser_profile_id` 即配置文件 ID。详情内容在响应的 `body` 字段中。删除配置文件使用 `delete_core_browser_profile`，请求参数相同。

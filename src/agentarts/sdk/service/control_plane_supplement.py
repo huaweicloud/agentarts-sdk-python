@@ -58,11 +58,11 @@ __all__ = [
 class CreateCoreRuntimeInvokeConfigSupplement(CoreRunInvokeConfig):
     """Create-side ``invoke_config``.
 
-    3.1.226 retyped ``CreateCoreRuntimeRequestBody.invoke_config`` to
+    Since 3.1.226 ``CreateCoreRuntimeRequestBody.invoke_config`` is typed as
     ``CoreRunInvokeConfig`` (``port`` / ``protocol`` / ``file_transfer_config``)
-    and deleted the old ``CreateCoreRuntimeRequestBodyInvokeConfig``.
-    ``url_match_type`` is still missing upstream, so a typed create would
-    silently drop it; it is the only field this subclass adds.
+    and the old ``CreateCoreRuntimeRequestBodyInvokeConfig`` is gone.
+    ``url_match_type`` is still missing upstream in 3.1.227, so a typed create
+    would silently drop it; it is the only field this subclass adds.
 
     Temporary: upstream has not released this field; added so the change can go
     to test (转测); still goes through ControlPlaneClient; DELETE once upstream
@@ -90,9 +90,10 @@ class CreateCoreRuntimeInvokeConfigSupplement(CoreRunInvokeConfig):
 class CoreRunInvokeConfigRespSupplement(CoreRunInvokeConfigResp):
     """``version_detail.invoke_config`` on show/create/update responses.
 
-    Upstream gap (3.1.226): ``CoreRunInvokeConfigResp`` now declares
-    ``url_match_type`` but still lacks ``access_endpoint``, which the CLI reads
-    for data-plane endpoint auto-discovery and the deploy summary panel.
+    Upstream gap (3.1.227): ``CoreRunInvokeConfigResp`` declares ``port`` /
+    ``protocol`` / ``file_transfer_config`` / ``url_match_type`` but still lacks
+    ``access_endpoint``, which the CLI reads for data-plane endpoint
+    auto-discovery and the deploy summary panel.
 
     Temporary: upstream has not released this field; added so the change can go to
     test (转测); still goes through ControlPlaneClient; DELETE once upstream catches
@@ -120,7 +121,7 @@ class CoreRunInvokeConfigRespSupplement(CoreRunInvokeConfigResp):
 class CoreRunRuntimeVersionSupplement(CoreRunRuntimeVersion):
     """Retarget ``invoke_config`` to the supplement that carries access_endpoint.
 
-    Upstream gap (3.1.225): ``CoreRunRuntimeVersion.invoke_config`` is typed as the
+    Upstream gap (3.1.227): ``CoreRunRuntimeVersion.invoke_config`` is typed as the
     plain ``CoreRunInvokeConfigResp`` (no access_endpoint). The nested type is
     referenced as a CLASS OBJECT so ``_deserialize`` binds it without a
     ``model_package`` name lookup.
@@ -139,11 +140,12 @@ class CoreRunRuntimeVersionSupplement(CoreRunRuntimeVersion):
 class ShowCoreRuntimeResponseSupplement(ShowCoreRuntimeResponse):
     """Show response whose ``version_detail.invoke_config`` carries access_endpoint.
 
-    Upstream gap (3.1.225): see CoreRunInvokeConfigRespSupplement. Used as the
-    swapped ``response_type`` for ``_show_core_runtime_http_info``. 3.1.226 added
-    a top-level ``access_endpoint`` but still not the nested one, so the nested
-    field stays and this class also declares the top-level field as the fallback
-    read in ``_access_endpoint_of`` for environments pinned to 3.1.225.
+    Upstream gap (3.1.227): see CoreRunInvokeConfigRespSupplement. Used as the
+    swapped ``response_type`` for ``_show_core_runtime_http_info``. Only the
+    nested ``version_detail`` type is retargeted: the top-level
+    ``access_endpoint`` read by ``_access_endpoint_of`` is declared by the
+    generated ``ShowCoreRuntimeResponse`` itself since 3.1.226, so it is no
+    longer added here.
 
     Temporary: upstream has not released this field; added so the change can go to
     test (转测); still goes through ControlPlaneClient; DELETE once upstream catches
@@ -153,32 +155,13 @@ class ShowCoreRuntimeResponseSupplement(ShowCoreRuntimeResponse):
     openapi_types = {
         **ShowCoreRuntimeResponse.openapi_types,
         "version_detail": CoreRunRuntimeVersionSupplement,
-        "access_endpoint": "str",
     }
-    attribute_map = {
-        **ShowCoreRuntimeResponse.attribute_map,
-        "access_endpoint": "access_endpoint",
-    }
-
-    def __init__(self, access_endpoint=None, **kwargs):
-        super().__init__(**kwargs)
-        self._access_endpoint = None
-        if access_endpoint is not None:
-            self.access_endpoint = access_endpoint
-
-    @property
-    def access_endpoint(self):
-        return self._access_endpoint
-
-    @access_endpoint.setter
-    def access_endpoint(self, access_endpoint):
-        self._access_endpoint = access_endpoint
 
 
 class CreateCoreRuntimeResponseSupplement(CreateCoreRuntimeResponse):
     """Create response whose ``version_detail.invoke_config`` carries access_endpoint.
 
-    Upstream gap (3.1.225): see CoreRunInvokeConfigRespSupplement. The deploy
+    Upstream gap (3.1.227): see CoreRunInvokeConfigRespSupplement. The deploy
     summary reads access_endpoint from the create response, so it is preserved.
 
     Temporary: upstream has not released this field; added so the change can go to
@@ -195,7 +178,7 @@ class CreateCoreRuntimeResponseSupplement(CreateCoreRuntimeResponse):
 class UpdateCoreRuntimeResponseSupplement(UpdateCoreRuntimeResponse):
     """Update response whose ``version_detail.invoke_config`` carries access_endpoint.
 
-    Upstream gap (3.1.225): see CoreRunInvokeConfigRespSupplement. The deploy
+    Upstream gap (3.1.227): see CoreRunInvokeConfigRespSupplement. The deploy
     summary reads access_endpoint from the update response, so it is preserved.
 
     Temporary: upstream has not released this field; added so the change can go to

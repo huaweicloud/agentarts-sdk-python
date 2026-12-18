@@ -176,7 +176,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.104.0" },
     { name = "google-adk", marker = "extra == 'google-adk'", specifier = ">=2.0.0" },
     { name = "httpx", specifier = ">=0.25.0" },
-    { name = "huaweicloudsdkagentarts", specifier = ">=3.1.223" },
+    { name = "huaweicloudsdkagentarts", specifier = ">=3.1.227" },
     { name = "huaweicloudsdkagentidentity", specifier = ">=3.1.223" },
     { name = "huaweicloudsdkcore", specifier = ">=3.1.223" },
     { name = "huaweicloudsdkiam", specifier = ">=3.1.223" },
@@ -2131,13 +2131,13 @@ wheels = [
 
 [[package]]
 name = "huaweicloudsdkagentarts"
-version = "3.1.225"
+version = "3.1.227"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huaweicloudsdkcore" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/0f/10dc5d02f81d6a12c4c1591b7c7bbfc1094f47de108cafc25ebd40a495ea/huaweicloudsdkagentarts-3.1.225-py3-none-any.whl", hash = "sha256:89790e322c525ae4ca50d32fe66e1ec33a45a17503583fbde0baca800fb12d20", size = 2197058, upload-time = "2026-12-03T09:18:23.087Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/8f/8a6f1f50ee2b08f2dda446692fb813a94fb5dfb270b3921b2a25f52573f9/huaweicloudsdkagentarts-3.1.227-py3-none-any.whl", hash = "sha256:eeece108bcd90d89551328ebfe896118c56e1f320d7efaac7d204d6ba9bf2266", size = 2217723, upload-time = "2026-12-17T09:35:04.735Z" },
 ]
 
 [[package]]
@@ -2153,7 +2153,7 @@ wheels = [
 
 [[package]]
 name = "huaweicloudsdkcore"
-version = "3.1.225"
+version = "3.1.227"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -2165,7 +2165,7 @@ dependencies = [
     { name = "six" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a8/90/6f439ca0c9fb598a4395ad41535605c04735b0e18ec073ace5ccbacba115/huaweicloudsdkcore-3.1.225-py3-none-any.whl", hash = "sha256:780955c157a8c86112ae810ab4bc2ba011a194b84360af8dce7e755c790c4b78", size = 79199, upload-time = "2026-12-03T09:19:23.074Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/78/7cb363415676bd4520df897c8cab9674a43d893eb532d8c5e6474ba8824a/huaweicloudsdkcore-3.1.227-py3-none-any.whl", hash = "sha256:82c0a276050688dcf53ac88e49663b921aff9b8532459fcb99125f7b80c3c3f8", size = 79199, upload-time = "2026-12-17T09:36:04.959Z" },
 ]
 
 [[package]]

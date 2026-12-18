@@ -41,7 +41,10 @@ classifiers = [
 requires-python = ">=3.10"
 dependencies = [
     "huaweicloudsdkcore>=3.1.223",
-    "huaweicloudsdkagentarts>=3.1.223",
+    # 3.1.227 declares the space fields on the show/create/update responses
+    # themselves (earlier versions wrapped them in ``body``), which the memory
+    # space operations read.
+    "huaweicloudsdkagentarts>=3.1.227",
     "huaweicloudsdkagentidentity>=3.1.223",
     "huaweicloudsdkiam>=3.1.223",
     "huaweicloudsdkswr>=3.1.223",

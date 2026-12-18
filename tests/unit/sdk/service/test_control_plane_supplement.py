@@ -10,12 +10,15 @@ import pytest
 import simplejson as json
 from huaweicloudsdkagentarts.v1 import (
     AgentArtsClient,
+    CoreRunAgentRuntimeBasic,
     CoreRunFileTransferConfig,
     CoreRunInvokeConfig,
     CoreRunInvokeConfigResp,
     CreateCoreRuntimeRequestBody,
+    CreateCoreRuntimeResponse,
     ShowCoreRuntimeRequest,
     ShowCoreRuntimeResponse,
+    UpdateCoreRuntimeResponse,
     model,
 )
 from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
@@ -67,7 +70,7 @@ def test_create_invoke_supplement_serializes_all_four_fields():
 
 def test_create_invoke_plain_class_omits_gap_fields():
     # Negative control: the generated create class (CoreRunInvokeConfig since
-    # 3.1.226) declares only port/protocol/file_transfer_config.
+    # 3.1.226, unchanged in 3.1.227) declares only port/protocol/file_transfer_config.
     plain = CoreRunInvokeConfig(port=8080, protocol="HTTP")
     plain.url_match_type = "ACCURATE_MATCH"  # even a force-set attribute must not serialize
     out = sanitize_for_serialization(plain)
@@ -100,7 +103,7 @@ def test_binding_whole_body_dict_to_plain_class_drops_supplement_fields(binder):
     # Documents WHY deploy binds invoke_config separately: the plain create body
     # re-binds invoke_config to the deficient generated type, which drops at least
     # one field the supplement preserves (3.1.225 drops port/protocol/
-    # file_transfer_config; 3.1.226 drops url_match_type).
+    # file_transfer_config; 3.1.226 and 3.1.227 drop url_match_type).
     body = binder._deserialize({"name": "demo-agent", "invoke_config": INVOKE_DICT},
                                CreateCoreRuntimeRequestBody)
     plain = sanitize_for_serialization(body)["invoke_config"]
@@ -148,13 +151,16 @@ def test_response_supplement_binds_access_endpoint(binder, supplement_cls):
     assert "access_endpoint" in invoke.to_dict()
 
 
-def test_show_supplement_binds_top_level_access_endpoint(binder):
-    # 3.1.226 declares access_endpoint on the show response itself; the supplement
-    # exposes it on every supported upstream version for the fallback read.
+def test_generated_show_response_binds_top_level_access_endpoint(binder):
+    # The top-level access_endpoint is declared by the generated show response
+    # itself (since 3.1.226), so no supplement field is needed for it; the
+    # supplement swapped in at runtime only retargets the nested version_detail.
     payload = {"id": "rt-1", "access_endpoint": "https://top.example.com",
                "version_detail": {"version": "v1", "invoke_config": {"port": 8080}}}
-    resp = binder._deserialize(payload, ShowCoreRuntimeResponseSupplement)
-    assert resp.access_endpoint == "https://top.example.com"
+    assert ShowCoreRuntimeResponse.openapi_types["access_endpoint"] == "str"
+    assert binder._deserialize(payload, ShowCoreRuntimeResponse).access_endpoint == "https://top.example.com"
+    assert binder._deserialize(payload, ShowCoreRuntimeResponseSupplement).access_endpoint == \
+        "https://top.example.com"
 
 
 def test_plain_response_class_does_not_bind_access_endpoint(binder):
@@ -165,10 +171,18 @@ def test_plain_response_class_does_not_bind_access_endpoint(binder):
     assert "access_endpoint" not in CoreRunInvokeConfigResp.openapi_types
 
 
-def test_workload_identity_urn_is_str_no_supplement_needed(binder):
-    # Python declares workload_identity_urn as str (unlike Java's UUID), so a URN
-    # string binds fine on the plain generated class — no supplement required.
-    resp = binder._deserialize(SHOW_PAYLOAD, ShowCoreRuntimeResponse)
+@pytest.mark.parametrize("cls", [
+    CoreRunAgentRuntimeBasic,
+    ShowCoreRuntimeResponse,
+    CreateCoreRuntimeResponse,
+    UpdateCoreRuntimeResponse,
+])
+def test_workload_identity_urn_is_str_no_supplement_needed(binder, cls):
+    # Every runtime list/create/update model (3.1.227) declares
+    # workload_identity_urn as str (unlike Java's UUID), so a URN string binds
+    # fine on the plain generated class — no supplement required.
+    assert cls.openapi_types["workload_identity_urn"] == "str"
+    resp = binder._deserialize(SHOW_PAYLOAD, cls)
     assert resp.workload_identity_urn == "urn:csms:cn-southwest-2:0123:secret:demo"
 
 
