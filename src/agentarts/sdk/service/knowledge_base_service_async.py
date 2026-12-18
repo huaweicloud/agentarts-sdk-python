@@ -5,6 +5,7 @@ KnowledgeBaseHttpService. Uses httpx.AsyncClient for non-blocking requests.
 """
 
 import logging
+import os
 from typing import Any
 
 import httpx
@@ -27,6 +28,8 @@ class AsyncKnowledgeBaseHttpService:
         endpoint: str | None = None,
         timeout: int = 30,
         verify_ssl: bool | str = True,
+        sign_mode: str | None = None,
+        derived_service: str = "apic",
     ):
         """Initialize async Knowledge Base HTTP service.
 
@@ -36,6 +39,10 @@ class AsyncKnowledgeBaseHttpService:
             timeout: Request timeout in seconds
             verify_ssl: SSL verification setting (True/False/CA bundle path)
 
+            sign_mode: Signing mode, "sdk" (SDK-HMAC-SHA256, default) or "v11"
+                (V11-HMAC-SHA256 derived signing, required by beta APIG).
+                Falls back to KB_SIGN_MODE environment variable, then "sdk".
+            derived_service: Service name in the V11 credential scope (default "apic")
         Raises:
             ValueError: If required AK/SK credentials are not available
         """
@@ -47,6 +54,16 @@ class AsyncKnowledgeBaseHttpService:
         self._auth_strategy = AsyncControlPlaneAuthenticationStrategy()
         self._auth_strategy.setup_credentials(self.region_name)
         self.credentials = self._auth_strategy.credentials
+
+        self._sign_mode = sign_mode or os.getenv("KB_SIGN_MODE", "sdk")
+        if self._sign_mode not in ("sdk", "v11"):
+            raise ValueError(f"Unsupported sign_mode: {self._sign_mode} (expected 'sdk' or 'v11')")
+        self._derived_service = derived_service
+        self._v11_signer: Any = None
+        if self._sign_mode == "v11":
+            from huaweicloudsdkcore.signer.signer import DerivationAKSKSigner
+
+            self._v11_signer = DerivationAKSKSigner(self.credentials)
 
         self._async_client: httpx.AsyncClient | None = None
 
@@ -83,13 +100,37 @@ class AsyncKnowledgeBaseHttpService:
         if data is not None:
             body_bytes = json.dumps(data).encode("utf-8")
 
-        final_headers = self._auth_strategy.sign_request(
-            method=method,
-            url=url,
-            headers=final_headers,
-            body=body_bytes,
-            params=params,
-        )
+        if self._sign_mode == "v11":
+            # V11-HMAC-SHA256 derived signing for beta APIG (control plane,
+            # canonical query included). Do NOT use utils/signer_v11.py here:
+            # that data-plane variant signs an empty canonical query.
+            from urllib.parse import parse_qsl, urlparse
+
+            from huaweicloudsdkcore.sdk_request import SdkRequest
+
+            u = urlparse(url)
+            qp = list(parse_qsl(u.query)) + (list(params.items()) if params else [])
+            req = SdkRequest(
+                method=method,
+                host=u.netloc,
+                resource_path=u.path,
+                query_params=qp,
+                header_params=dict(final_headers),
+                body=body_bytes,
+            )
+            signed = self._v11_signer.sign(req, self._derived_service, self.region_name)
+            final_headers = dict(signed.header_params)
+            # Canonical query is already part of signed.uri; avoid duplication.
+            url = f"{u.scheme}://{u.netloc}{signed.uri}"
+            params = None
+        else:
+            final_headers = self._auth_strategy.sign_request(
+                method=method,
+                url=url,
+                headers=final_headers,
+                body=body_bytes,
+                params=params,
+            )
 
         try:
             client = await self._get_client()

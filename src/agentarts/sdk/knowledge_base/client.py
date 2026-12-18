@@ -39,6 +39,8 @@ class KnowledgeBaseClient:
         endpoint: str | None = None,
         timeout: int = 30,
         verify_ssl: bool | str = True,
+        sign_mode: str | None = None,
+        derived_service: str = "apic",
     ):
         """Initialize Knowledge Base Client.
 
@@ -50,6 +52,9 @@ class KnowledgeBaseClient:
                 - True: Verify SSL certificates using system CA bundle (default)
                 - False: Skip SSL verification (not recommended for production)
                 - str: Path to custom CA certificate file
+            sign_mode: "sdk" (default) or "v11" (beta APIG derived signing);
+                falls back to KB_SIGN_MODE environment variable
+            derived_service: V11 credential scope service name (default "apic")
 
         Environment Variables:
             HUAWEICLOUD_SDK_AK: Access Key, required on first API call
@@ -59,6 +64,8 @@ class KnowledgeBaseClient:
         self._endpoint = endpoint
         self._timeout = timeout
         self._verify_ssl = verify_ssl
+        self._sign_mode = sign_mode
+        self._derived_service = derived_service
         self._service: KnowledgeBaseHttpService | None = None
         self._service_init_lock = threading.Lock()
 
@@ -71,6 +78,8 @@ class KnowledgeBaseClient:
                     endpoint=self._endpoint,
                     timeout=self._timeout,
                     verify_ssl=self._verify_ssl,
+                    sign_mode=self._sign_mode,
+                    derived_service=self._derived_service,
                 )
         return self._service
 

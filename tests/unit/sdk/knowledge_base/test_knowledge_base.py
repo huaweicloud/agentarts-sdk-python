@@ -201,3 +201,31 @@ class TestAsyncKnowledgeBaseClient:
             client._service.aclose = AsyncMock()
             service = client._service
         service.aclose.assert_awaited_once()
+
+
+class TestSignModePassthrough:
+    """Client must pass sign_mode/derived_service to the HTTP service."""
+
+    def test_sync_client_passthrough(self):
+        from unittest.mock import patch
+
+        from agentarts.sdk import KnowledgeBaseClient
+
+        with patch("agentarts.sdk.knowledge_base.client.KnowledgeBaseHttpService") as cls:
+            client = KnowledgeBaseClient(region_name="cn-southwest-301", sign_mode="v11")
+            client._ensure_service()
+            kwargs = cls.call_args.kwargs
+            assert kwargs["sign_mode"] == "v11"
+            assert kwargs["derived_service"] == "apic"
+
+    def test_sync_client_default(self):
+        from unittest.mock import patch
+
+        from agentarts.sdk import KnowledgeBaseClient
+
+        with patch("agentarts.sdk.knowledge_base.client.KnowledgeBaseHttpService") as cls:
+            client = KnowledgeBaseClient(region_name="cn-southwest-2")
+            client._ensure_service()
+            kwargs = cls.call_args.kwargs
+            assert kwargs["sign_mode"] is None
+            assert kwargs["derived_service"] == "apic"
