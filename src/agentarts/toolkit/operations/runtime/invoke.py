@@ -148,36 +148,23 @@ def _find_runtime_id_by_name(api, agent_name: str) -> str | None:
 
 
 def _show_runtime_detail(api, runtime_id: str):
-    """Show a runtime through the generated client, swapping ONLY ``response_type``
-    to the supplement class so ``version_detail.invoke_config.access_endpoint`` is
-    bound. All request construction is reused from the upstream classmethod."""
-    from huaweicloudsdkagentarts.v1 import AgentArtsClient, ShowCoreRuntimeRequest
+    """Show a runtime through the generated ``show_core_runtime`` (no response
+    type swap: the generated ``ShowCoreRuntimeResponse`` is returned as is)."""
+    from huaweicloudsdkagentarts.v1 import ShowCoreRuntimeRequest
 
-    from agentarts.sdk.service.control_plane_supplement import ShowCoreRuntimeResponseSupplement
-
-    request = ShowCoreRuntimeRequest(runtime_id=runtime_id)
-    http_info = AgentArtsClient._show_core_runtime_http_info(request)
-    http_info["response_type"] = ShowCoreRuntimeResponseSupplement
-    return api._call_api(**http_info)
+    return api.show_core_runtime(ShowCoreRuntimeRequest(runtime_id=runtime_id))
 
 
 def _access_endpoint_of(detail) -> str | None:
-    """Read access_endpoint from a bound show response, guarding unset blocks.
+    """Read the top-level ``access_endpoint`` of a show response, None-safe.
 
-    Upstream 3.1.226 declares ``access_endpoint`` on the show response itself but
-    still not on ``version_detail.invoke_config``; the service has been observed
-    returning the nested value, so prefer the documented top-level field and fall
-    back to the nested one.
+    Upstream 3.1.226+ declares ``access_endpoint`` on ``ShowCoreRuntimeResponse``
+    itself, and that documented field is the only source used; the nested
+    ``version_detail.invoke_config.access_endpoint`` is not read.
     """
     if detail is None:
         return None
-    top_level = getattr(detail, "access_endpoint", None)
-    if top_level:
-        return top_level
-    version_detail = detail.version_detail
-    if version_detail is not None and version_detail.invoke_config is not None:
-        return version_detail.invoke_config.access_endpoint
-    return None
+    return detail.access_endpoint
 
 
 def _check_file_transfer_enabled(
@@ -190,8 +177,8 @@ def _check_file_transfer_enabled(
     Check if file transfer is enabled for the agent.
 
     Uses ``ControlPlaneClient`` with the generated
-    ``list_core_runtimes`` / ``show_core_runtime``; the supplement response class
-    carries ``file_transfer_config``.
+    ``list_core_runtimes`` / ``show_core_runtime``; the generated show response
+    carries ``version_detail.invoke_config.file_transfer_config``.
 
     Args:
         agent_name: Agent name
@@ -249,8 +236,8 @@ def _get_data_endpoint(
     Get data plane endpoint for the agent.
 
     First checks if AGENTARTS_RUNTIME_DATA_ENDPOINT is configured.
-    If not, fetches agent info from the management plane and extracts
-    ``access_endpoint`` via the supplement response class.
+    If not, fetches agent info from the management plane and extracts the
+    top-level ``access_endpoint`` of the generated show response.
 
     Args:
         agent_name: Agent name

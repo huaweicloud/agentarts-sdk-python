@@ -1,11 +1,14 @@
 """Unit tests for deploy.py after migrating create_agentarts_runtime to the raw
-control-plane channel (generated create_core_runtime / update_core_runtime +
-supplement classes).
+control-plane channel (generated create_core_runtime / update_core_runtime; the
+request-side supplement carries url_match_type on create).
 
 The generated client's network methods are faked; the real upstream binder and
 serializer are used so request bodies and response binding are exercised faithfully.
-Assertions cover the create/update decision, the fields sent, the returned dict and
-the exact user-facing messages, which must stay unchanged.
+The generated create/update responses declare no access_endpoint: the deploy
+summary reads the top-level access_endpoint of a show_core_runtime call made right
+after the create/update, and omits the line when that call fails or returns
+nothing. Assertions cover the create/update decision, the fields sent, the
+returned dict and the exact user-facing messages, which must stay unchanged.
 """
 
 from types import SimpleNamespace
@@ -14,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from huaweicloudsdkagentarts.v1 import AgentArtsClient, model
 from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
+from rich.panel import Panel
 
 from agentarts.toolkit.operations.runtime import deploy as deploy_mod
 from agentarts.toolkit.operations.runtime.deploy import (
@@ -32,7 +36,10 @@ from agentarts.toolkit.utils.runtime.config import (
 
 REGION = "cn-north-4"
 IMAGE = "swr.cn-north-4.myhuaweicloud.com/org/repo:latest"
+ACCESS = "https://agent-123.agentarts.cn-north-4.myhuaweicloud.com"
 
+# The create/update response. The nested access_endpoint is what the service
+# has been observed to send; the generated response models do not declare it.
 RESP_PAYLOAD = {
     "id": "agent-123",
     "name": "test-agent",
@@ -45,9 +52,20 @@ RESP_PAYLOAD = {
             "protocol": "HTTP",
             "file_transfer_config": {"enabled": False},
             "url_match_type": "ACCURATE_MATCH",
-            "access_endpoint": "https://agent-123.agentarts.cn-north-4.myhuaweicloud.com",
+            "access_endpoint": "https://nested.agentarts.cn-north-4.myhuaweicloud.com",
         },
     },
+}
+
+# The show response: access_endpoint is the top-level field declared by the
+# generated ShowCoreRuntimeResponse.
+SHOW_PAYLOAD = {
+    "id": "agent-123",
+    "name": "test-agent",
+    "latest_version": "v1",
+    "status": "READY",
+    "access_endpoint": ACCESS,
+    "version_detail": {"version": "v1", "invoke_config": {"port": 8080, "protocol": "HTTP"}},
 }
 
 
@@ -59,21 +77,33 @@ def binder():
 
 
 class FakeApi:
-    """Fakes only the network; delegates binding to the real upstream client."""
+    """Fakes only the network; delegates binding to the real upstream client.
 
-    def __init__(self, binder, items=None, resp=None, call_exc=None, list_exc=None):
+    ``create_core_runtime`` / ``update_core_runtime`` / ``show_core_runtime``
+    mirror the generated methods (http_info from the upstream classmethods,
+    response bound under ``http_info["response_type"]``). ``timeline`` records
+    the generated methods in call order.
+    """
+
+    def __init__(self, binder, items=None, resp=None, call_exc=None, list_exc=None, *,
+                 show=None, show_exc=None):
         self._b = binder
         self._items = items if items is not None else []
         self._resp = resp if resp is not None else RESP_PAYLOAD
+        self._show = show if show is not None else SHOW_PAYLOAD
         self._call_exc = call_exc
+        self._show_exc = show_exc
         self._list_exc = list_exc
         self.list_calls = []
         self.api_calls = []
+        self.show_calls = []
+        self.timeline = []
 
     def _deserialize(self, data, klass):
         return self._b._deserialize(data, klass)
 
     def list_core_runtimes(self, request):
+        self.timeline.append("list_core_runtimes")
         self.list_calls.append(request)
         if self._list_exc is not None:
             raise self._list_exc
@@ -81,11 +111,28 @@ class FakeApi:
             {"items": self._items, "total": len(self._items)}, "ListCoreRuntimesResponse"
         )
 
-    def _call_api(self, **http_info):
+    def _respond(self, http_info, payload, exc):
+        if exc is not None:
+            raise exc
+        return self._b._deserialize(payload, http_info["response_type"])
+
+    def create_core_runtime(self, request):
+        self.timeline.append("create_core_runtime")
+        http_info = AgentArtsClient._create_core_runtime_http_info(request)
         self.api_calls.append(http_info)
-        if self._call_exc is not None:
-            raise self._call_exc
-        return self._b._deserialize(self._resp, http_info["response_type"])
+        return self._respond(http_info, self._resp, self._call_exc)
+
+    def update_core_runtime(self, request):
+        self.timeline.append("update_core_runtime")
+        http_info = AgentArtsClient._update_core_runtime_http_info(request)
+        self.api_calls.append(http_info)
+        return self._respond(http_info, self._resp, self._call_exc)
+
+    def show_core_runtime(self, request):
+        self.timeline.append("show_core_runtime")
+        http_info = AgentArtsClient._show_core_runtime_http_info(request)
+        self.show_calls.append(http_info)
+        return self._respond(http_info, self._show, self._show_exc)
 
 
 @pytest.fixture
@@ -224,7 +271,8 @@ class TestCreateUpdateDecision:
         assert call["method"] == "PUT"
         assert call["resource_path"] == "/v1/core/runtimes/{runtime_id}"
         assert call["path_params"] == {"runtime_id": "rt-9"}
-        assert call["response_type"].__name__ == "UpdateCoreRuntimeResponseSupplement"
+        # The plain generated update call: no swapped response type.
+        assert call["response_type"] == "UpdateCoreRuntimeResponse"
 
     def test_no_match_triggers_create(self, harness):
         api = harness.install(FakeApi(harness.binder, items=[]))
@@ -232,7 +280,7 @@ class TestCreateUpdateDecision:
         call = api.api_calls[0]
         assert call["method"] == "POST"
         assert call["resource_path"] == "/v1/core/runtimes"
-        assert call["response_type"].__name__ == "CreateCoreRuntimeResponseSupplement"
+        assert call["response_type"] == "CreateCoreRuntimeResponse"
 
     def test_exact_name_filter_ignores_partial_match(self, harness):
         api = harness.install(FakeApi(harness.binder, items=[{"id": "rt-x", "name": "test-agent-canary"}]))
@@ -274,11 +322,53 @@ class TestCreateUpdateDecision:
         create_agentarts_runtime("test-agent", IMAGE, REGION, agent_config=agent_config)
         assert sent_body(api)["identity_configuration"] == {"authorizer_type": "IAM"}
 
-    def test_returned_dict_includes_access_endpoint(self, harness):
+    def test_returned_dict_access_endpoint_comes_from_show_after_create(self, harness):
+        # The generated create response binds no access_endpoint; the deploy
+        # summary value is the top-level field of the show call made right after.
         api = harness.install(FakeApi(harness.binder))
         result = create_agentarts_runtime("test-agent", IMAGE, REGION)
-        assert result["version_detail"]["invoke_config"]["access_endpoint"] == \
-            "https://agent-123.agentarts.cn-north-4.myhuaweicloud.com"
+        assert result["access_endpoint"] == ACCESS
+        assert api.timeline == ["list_core_runtimes", "create_core_runtime", "show_core_runtime"]
+        assert api.show_calls[0]["method"] == "GET"
+        assert api.show_calls[0]["resource_path"] == "/v1/core/runtimes/{runtime_id}"
+        assert api.show_calls[0]["path_params"] == {"runtime_id": "agent-123"}
+
+    def test_show_after_update_uses_the_existing_runtime_id(self, harness):
+        api = harness.install(FakeApi(harness.binder, items=[{"id": "rt-9", "name": "test-agent"}]))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert result["access_endpoint"] == ACCESS
+        assert api.timeline == ["list_core_runtimes", "update_core_runtime", "show_core_runtime"]
+        assert api.show_calls[0]["path_params"] == {"runtime_id": "rt-9"}
+
+    def test_nested_access_endpoint_is_not_used(self, harness):
+        # RESP_PAYLOAD carries only the nested version_detail.invoke_config
+        # value: it is not bound by the generated response and not a fallback.
+        api = harness.install(FakeApi(harness.binder, show={**SHOW_PAYLOAD, "access_endpoint": None}))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert result is not None
+        assert "access_endpoint" not in result
+        assert "access_endpoint" not in result["version_detail"]["invoke_config"]
+
+    @pytest.mark.parametrize("show", [
+        {},
+        {"id": "agent-123", "access_endpoint": ""},
+        {"id": "agent-123", "version_detail": {"version": "v1", "invoke_config": {
+            "access_endpoint": "https://nested.agentarts.cn-north-4.myhuaweicloud.com"}}},
+    ])
+    def test_show_without_access_endpoint_omits_it(self, harness, show):
+        api = harness.install(FakeApi(harness.binder, show=show))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert result is not None
+        assert result["id"] == "agent-123"
+        assert "access_endpoint" not in result
+
+    def test_show_failure_does_not_fail_the_deploy(self, harness):
+        api = harness.install(FakeApi(harness.binder, show_exc=RuntimeError("show boom")))
+        result = create_agentarts_runtime("test-agent", IMAGE, REGION)
+        assert result is not None
+        assert result["id"] == "agent-123"
+        assert "access_endpoint" not in result
+        assert not any(kind == "error" for kind, _ in harness.messages)
 
     def test_success_message_exact(self, harness):
         harness.install(FakeApi(harness.binder))
@@ -363,3 +453,53 @@ agents:
         monkeypatch.chdir(tmp_path)
         result = deploy_project(mode=DeployMode.LOCAL)
         assert result is True
+
+
+class TestDeployProjectSummary:
+    """The summary panel reads the access endpoint from the follow-up show call."""
+
+    CONFIG = """
+default_agent: test-agent
+agents:
+  test-agent:
+    base:
+      name: test-agent
+      entrypoint: agent:app
+      region: cn-north-4
+    swr_config:
+      organization: test-org
+      repository: test-repo
+    runtime:
+      artifact_source:
+        url: swr.cn-north-4.myhuaweicloud.com/org/repo:latest
+"""
+
+    def cloud_deploy(self, tmp_path, monkeypatch, harness, api):
+        """Run a ``--skip-build`` cloud deploy against ``api``; return the summary."""
+        (tmp_path / ".agentarts_config.yaml").write_text(self.CONFIG)
+        monkeypatch.chdir(tmp_path)
+        harness.install(api)
+        panels = []
+        monkeypatch.setattr(
+            deploy_mod, "console",
+            SimpleNamespace(print=lambda *a, **k: panels.extend(p for p in a if isinstance(p, Panel))),
+        )
+        assert deploy_project(mode=DeployMode.CLOUD, skip_build=True) is True
+        return panels[-1].renderable
+
+    def test_summary_shows_access_endpoint_from_show_after_create(self, tmp_path, monkeypatch, harness):
+        api = FakeApi(harness.binder)
+        summary = self.cloud_deploy(tmp_path, monkeypatch, harness, api)
+        assert api.timeline == ["list_core_runtimes", "create_core_runtime", "show_core_runtime"]
+        assert "Access Endpoint:[/cyan] [white]" + ACCESS in summary
+
+    def test_summary_omits_access_endpoint_when_show_fails(self, tmp_path, monkeypatch, harness):
+        api = FakeApi(harness.binder, show_exc=RuntimeError("show boom"))
+        summary = self.cloud_deploy(tmp_path, monkeypatch, harness, api)
+        assert "Access Endpoint" not in summary
+        assert "Runtime ID:[/cyan] [white]agent-123" in summary
+
+    def test_summary_omits_access_endpoint_when_show_returns_none(self, tmp_path, monkeypatch, harness):
+        api = FakeApi(harness.binder, show={"id": "agent-123", "access_endpoint": None})
+        summary = self.cloud_deploy(tmp_path, monkeypatch, harness, api)
+        assert "Access Endpoint" not in summary

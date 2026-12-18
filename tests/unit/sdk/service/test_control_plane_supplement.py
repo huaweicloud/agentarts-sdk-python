@@ -1,9 +1,13 @@
-"""Proofs for the temporary control-plane supplement classes.
+"""Proofs for the temporary control-plane supplement class and the generated
+show response it no longer needs to patch.
 
 Uses the REAL upstream serializer (``sanitize_for_serialization`` + simplejson,
 exactly what ``Client._parse_body`` emits) and the REAL upstream binder
-(``Client._deserialize``). Each gap field is asserted present on the supplement and
-absent on the plain generated class (negative control). No network.
+(``Client._deserialize``). The remaining request-side gap field is asserted
+present on the supplement and absent on the plain generated class (negative
+control); the data-plane ``access_endpoint`` is asserted on the top level of the
+generated ``ShowCoreRuntimeResponse`` only (the nested fallback is gone). No
+network.
 """
 
 import pytest
@@ -16,7 +20,6 @@ from huaweicloudsdkagentarts.v1 import (
     CoreRunInvokeConfigResp,
     CreateCoreRuntimeRequestBody,
     CreateCoreRuntimeResponse,
-    ShowCoreRuntimeRequest,
     ShowCoreRuntimeResponse,
     UpdateCoreRuntimeResponse,
     model,
@@ -24,11 +27,7 @@ from huaweicloudsdkagentarts.v1 import (
 from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
 
 from agentarts.sdk.service.control_plane_supplement import (
-    CoreRunInvokeConfigRespSupplement,
     CreateCoreRuntimeInvokeConfigSupplement,
-    CreateCoreRuntimeResponseSupplement,
-    ShowCoreRuntimeResponseSupplement,
-    UpdateCoreRuntimeResponseSupplement,
 )
 
 
@@ -137,38 +136,34 @@ SHOW_PAYLOAD = {
 }
 
 
-@pytest.mark.parametrize("supplement_cls", [
-    ShowCoreRuntimeResponseSupplement,
-    CreateCoreRuntimeResponseSupplement,
-    UpdateCoreRuntimeResponseSupplement,
-])
-def test_response_supplement_binds_access_endpoint(binder, supplement_cls):
-    resp = binder._deserialize(SHOW_PAYLOAD, supplement_cls)
-    invoke = resp.version_detail.invoke_config
-    assert isinstance(invoke, CoreRunInvokeConfigRespSupplement)
-    assert invoke.access_endpoint == "https://rt-1.agentarts.cn-southwest-2.myhuaweicloud.com"
-    assert invoke.file_transfer_config.enabled is True
-    assert "access_endpoint" in invoke.to_dict()
-
-
 def test_generated_show_response_binds_top_level_access_endpoint(binder):
     # The top-level access_endpoint is declared by the generated show response
-    # itself (since 3.1.226), so no supplement field is needed for it; the
-    # supplement swapped in at runtime only retargets the nested version_detail.
+    # itself (since 3.1.226); it is the only source of the data-plane endpoint.
     payload = {"id": "rt-1", "access_endpoint": "https://top.example.com",
                "version_detail": {"version": "v1", "invoke_config": {"port": 8080}}}
     assert ShowCoreRuntimeResponse.openapi_types["access_endpoint"] == "str"
     assert binder._deserialize(payload, ShowCoreRuntimeResponse).access_endpoint == "https://top.example.com"
-    assert binder._deserialize(payload, ShowCoreRuntimeResponseSupplement).access_endpoint == \
-        "https://top.example.com"
 
 
-def test_plain_response_class_does_not_bind_access_endpoint(binder):
+def test_generated_show_response_does_not_bind_nested_access_endpoint(binder):
+    # The nested version_detail.invoke_config.access_endpoint is not declared by
+    # the generated models and no supplement adds it any more (the nested
+    # fallback was dropped): even when the service sends it, it is not bound.
     resp = binder._deserialize(SHOW_PAYLOAD, ShowCoreRuntimeResponse)
     invoke = resp.version_detail.invoke_config
     assert not hasattr(invoke, "access_endpoint")
     assert "access_endpoint" not in invoke.to_dict()
     assert "access_endpoint" not in CoreRunInvokeConfigResp.openapi_types
+    assert resp.access_endpoint is None  # SHOW_PAYLOAD has no top-level value
+
+
+@pytest.mark.parametrize("cls", [CreateCoreRuntimeResponse, UpdateCoreRuntimeResponse])
+def test_create_update_responses_do_not_declare_access_endpoint(binder, cls):
+    # Why the deploy summary calls show_core_runtime after the create/update:
+    # the generated create/update responses declare no access_endpoint at all.
+    assert "access_endpoint" not in cls.openapi_types
+    resp = binder._deserialize(SHOW_PAYLOAD, cls)
+    assert not hasattr(resp, "access_endpoint")
 
 
 @pytest.mark.parametrize("cls", [
@@ -233,18 +228,3 @@ def test_network_placeholder_vpc_config_dropped_by_config_layer():
     # The vpc_config placeholder fix lives in the config model serializer; no
     # supplement is needed for it.
     assert NetworkConfig(network_mode="PUBLIC").to_dict() == {"network_mode": "PUBLIC"}
-
-
-# --- response_type swap mechanism ---------------------------------------------
-
-
-def test_show_http_info_classmethod_and_response_type_swap():
-    request = ShowCoreRuntimeRequest(runtime_id="rt-1")
-    http_info = AgentArtsClient._show_core_runtime_http_info(request)
-    assert http_info["response_type"] == "ShowCoreRuntimeResponse"
-    assert http_info["method"] == "GET"
-    assert http_info["path_params"] == {"runtime_id": "rt-1"}
-    before = {k: v for k, v in http_info.items() if k != "response_type"}
-    http_info["response_type"] = ShowCoreRuntimeResponseSupplement
-    assert http_info["response_type"] is ShowCoreRuntimeResponseSupplement
-    assert {k: v for k, v in http_info.items() if k != "response_type"} == before

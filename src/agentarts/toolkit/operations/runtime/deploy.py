@@ -15,6 +15,7 @@ from agentarts.toolkit.operations.runtime.config import (
     get_config_file_path,
     load_config,
 )
+from agentarts.toolkit.operations.runtime.invoke import _access_endpoint_of, _show_runtime_detail
 from agentarts.toolkit.utils.common import (
     echo_error,
     echo_info,
@@ -75,6 +76,24 @@ def _build_java_artifact(name: str) -> bool:
     return True
 
 
+def _show_access_endpoint(control: Any, runtime_id: str | None) -> str | None:
+    """Best-effort top-level ``access_endpoint`` of a runtime, for the deploy summary.
+
+    The generated create/update responses do not declare ``access_endpoint``, so
+    it is read from the generated ``show_core_runtime`` called right after the
+    create/update. A failed show call or an empty value only omits the
+    "Access Endpoint" summary line; it never fails the deploy.
+    """
+    if not runtime_id:
+        return None
+    try:
+        detail = _show_runtime_detail(control.sync_client, runtime_id)
+    except Exception as e:
+        log_failure(control, "show_core_runtime", e)
+        return None
+    return _access_endpoint_of(detail)
+
+
 def create_agentarts_runtime(
     agent_name: str,
     swr_image: str,
@@ -87,8 +106,11 @@ def create_agentarts_runtime(
     Create or update the AgentArts runtime through ``ControlPlaneClient``.
 
     Uses ``ControlPlaneClient`` (generated ``create_core_runtime`` /
-    ``update_core_runtime``); supplement classes carry the fields the generated
-    models do not declare yet.
+    ``update_core_runtime``); the request-side supplement class carries the
+    field the generated create model does not declare yet. The returned dict is
+    the serialized create/update response; when the best-effort ``show_core_runtime``
+    made right after it succeeds, it also carries the runtime's top-level
+    ``access_endpoint`` (read by the deploy summary).
 
     Args:
         agent_name: Agent name
@@ -106,21 +128,18 @@ def create_agentarts_runtime(
     operation = None
     try:
         from huaweicloudsdkagentarts.v1 import (
-            AgentArtsClient,
             CreateCoreRuntimeRequest,
             CreateCoreRuntimeRequestBody,
             ListCoreRuntimesRequest,
             UpdateCoreRunInvokeConfig,
-            UpdateCoreRuntimeRequestBody,
             UpdateCoreRuntimeRequest,
+            UpdateCoreRuntimeRequestBody,
         )
         from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
 
         from agentarts.sdk.service import ControlPlaneClient
         from agentarts.sdk.service.control_plane_supplement import (
             CreateCoreRuntimeInvokeConfigSupplement,
-            CreateCoreRuntimeResponseSupplement,
-            UpdateCoreRuntimeResponseSupplement,
         )
 
         control = ControlPlaneClient(region, verify_ssl=verify_ssl)
@@ -221,8 +240,9 @@ def create_agentarts_runtime(
         )
         existing = next((item for item in (listing.items or []) if item.name == agent_name), None)
 
-        # Bind the config dicts with the upstream binder; supplement classes
-        # carry the fields the generated models do not declare yet.
+        # Bind the config dicts with the upstream binder; the request-side
+        # supplement class carries the field the generated create model does not
+        # declare yet (url_match_type).
         artifact_source = api._deserialize(artifact_source_config, "CoreRunArtifactSource")
         network = api._deserialize(network_config, "CoreRunOutboundNetwork") if network_config else None
         observability = api._deserialize(observability_config, "CoreRunObservability") if observability_config else None
@@ -251,9 +271,7 @@ def create_agentarts_runtime(
                 lifecycle_config=lifecycle,
             )
             request = UpdateCoreRuntimeRequest(runtime_id=existing.id, body=body)
-            http_info = AgentArtsClient._update_core_runtime_http_info(request)
-            http_info["response_type"] = UpdateCoreRuntimeResponseSupplement
-            response = api._call_api(**http_info)
+            response = api.update_core_runtime(request)
         else:
             operation = "create_core_runtime"
             identity = api._deserialize(identity_config, "CoreRunIdentityCreateReqBody") if identity_config else None
@@ -275,12 +293,19 @@ def create_agentarts_runtime(
                 lifecycle_config=lifecycle,
             )
             request = CreateCoreRuntimeRequest(body=body)
-            http_info = AgentArtsClient._create_core_runtime_http_info(request)
-            http_info["response_type"] = CreateCoreRuntimeResponseSupplement
-            response = api._call_api(**http_info)
+            response = api.create_core_runtime(request)
 
         agent = sanitize_for_serialization(response)
         agent_id = agent.get("id")
+
+        # The generated create/update responses do not declare access_endpoint;
+        # the deploy summary reads it from a best-effort show call for the
+        # runtime that was just updated (known id) or created (response id).
+        runtime_id = existing.id if existing is not None else agent_id
+        access_endpoint = _show_access_endpoint(control, runtime_id)
+        if access_endpoint:
+            agent["access_endpoint"] = access_endpoint
+
         latest_version = agent.get("latest_version")
 
         echo_success(f"Runtime '{agent_name}({latest_version})'created/updated successfully with [dim]ID: {agent_id}[/dim]")
@@ -567,9 +592,9 @@ def deploy_project(
         f"[cyan]Image:[/cyan] [white]{final_swr_image}[/white]\n"
         f"[cyan]Region:[/cyan] [yellow]{region}[/yellow]\n"
     )
-    version_detail = agent.get("version_detail") or {}
-    invoke_config_resp = version_detail.get("invoke_config") or {}
-    access_endpoint = invoke_config_resp.get("access_endpoint")
+    # Top-level access_endpoint of the follow-up show_core_runtime call (see
+    # create_agentarts_runtime); absent when that call failed or returned nothing.
+    access_endpoint = agent.get("access_endpoint")
     if access_endpoint:
         summary += f"[cyan]Access Endpoint:[/cyan] [white]{access_endpoint}[/white]"
 
