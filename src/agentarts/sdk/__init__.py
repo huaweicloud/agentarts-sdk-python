@@ -46,6 +46,7 @@ from agentarts.sdk.identity import (
     require_api_key,
     require_sts_token,
 )
+from agentarts.sdk.knowledge_base import AsyncKnowledgeBaseClient, KnowledgeBaseClient
 from agentarts.sdk.memory import AsyncMemoryClient, MemoryClient
 from agentarts.sdk.custom_model_provider import CustomModelProviderClient
 from agentarts.sdk.runtime.app import AgentArtsRuntimeApp
@@ -56,12 +57,14 @@ from agentarts.sdk.tools import Browser, CodeInterpreter, browser_session, code_
 __all__ = [
     "AgentArtsRuntimeApp",
     "AgentArtsRuntimeContext",
+    "AsyncKnowledgeBaseClient",
     "AsyncMemoryClient",
     "Browser",
     "CodeInterpreter",
     "CustomModelProviderClient",
     "IdentityClient",
     "GatewayClient",
+    "KnowledgeBaseClient",
     "MemoryClient",
     "PingStatus",
     "RequestContext",
