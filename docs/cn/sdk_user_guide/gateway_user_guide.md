@@ -45,7 +45,8 @@ from huaweicloudsdkagentarts.v1 import (
 
 cp = ControlPlaneClient("cn-southwest-2")
 
-# 创建网关
+# 创建网关：authorizer_type 为 iam 时必须先创建委托（见下方“等价于存量 create_gateway”示例），
+# 并显式提供 agency_name、log_delivery_configuration、outbound_network_configuration
 gateway = cp.sync_client.create_core_gateway(
     CreateCoreGatewayRequest(
         body=CreateCoreGatewayRequestBody(
@@ -53,6 +54,9 @@ gateway = cp.sync_client.create_core_gateway(
             description="我的网关",
             protocol_type="mcp",
             authorizer_type="iam",
+            agency_name="AgentArtsCoreGateway",
+            log_delivery_configuration={"enabled": False},
+            outbound_network_configuration={"network_mode": "public"},
         )
     )
 )

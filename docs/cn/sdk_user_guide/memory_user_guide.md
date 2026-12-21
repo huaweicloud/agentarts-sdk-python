@@ -279,7 +279,7 @@ space_resp = cp.sync_client.create_core_space(
         )
     )
 )
-print(space_resp.body, key_resp.api_key)  # 等价于存量返回结果中的 space + api_key/api_key_id
+print(space_resp, key_resp.api_key)  # 等价于存量返回结果中的 space + api_key/api_key_id
 ```
 
 **创建记忆空间**
@@ -297,7 +297,7 @@ resp = cp.sync_client.create_core_space(
         body=CreateCoreSpaceRequestBody(name="your_space_name")
     )
 )
-print(resp.body)
+print(resp)
 ```
 
 **查询记忆空间列表**
@@ -349,10 +349,10 @@ cp.sync_client.delete_core_space(
 from huaweicloudsdkagentarts.v1 import ListCoreSpaceMemoriesRequest
 
 resp = cp.sync_client.list_core_space_memories(
-    ListCoreSpaceMemoriesRequest(space_id="your_space_id", limit=10)
+    ListCoreSpaceMemoriesRequest(space_id="your_space_id", limit=10)   # 替换为真实空间 ID
 )
-print(resp.body.total)
-for item in resp.body.items or []:
+print(resp.total)
+for item in resp.items or []:
     print(item)
 ```
 

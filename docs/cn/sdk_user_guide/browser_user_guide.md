@@ -259,13 +259,13 @@ from huaweicloudsdkagentarts.v1 import ShowCoreBrowserProfileRequest
 
 resp = cp.sync_client.show_core_browser_profile(
     ShowCoreBrowserProfileRequest(
-        profile_id="your_profile_id"
+        profile_id="your_profile_id"   # 替换为真实配置文件 ID
     )
 )
-print(resp.body.id, resp.body.name)
+print(resp.id, resp.name)
 ```
 
-请求参数 `x_hw_agentarts_browser_profile_id` 即配置文件 ID。详情内容在响应的 `body` 字段中。删除配置文件使用 `delete_core_browser_profile`，请求参数相同。
+请求参数 `profile_id` 即配置文件 ID（对应请求头 `X-Hw-Agentarts-Browser-Profile-Id`）。详情字段直接声明在响应对象上。删除配置文件使用 `delete_core_browser_profile`，请求参数相同。
 
 配置文件当前不提供更新方法。
 

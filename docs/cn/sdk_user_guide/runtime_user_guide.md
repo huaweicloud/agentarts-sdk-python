@@ -126,38 +126,6 @@ cp = ControlPlaneClient("cn-southwest-2")
 
 > **已知限制**：存量访问方式方法（`create_agent_endpoint`、`update_agent_endpoint`、`find_agent_endpoint`、`delete_agent_endpoint`）构造的请求与服务端当前契约不一致（创建缺少 `name` 字段，查询/更新/删除把名称当 `endpoint_id` 发送），调用会返回 400。请改用新的访问方式方法（`create_core_runtime_endpoint` 等），待存量方法修复前不要使用。
 
-**存量方法调用示例**
-
-```python
-from agentarts.sdk.service import RuntimeClient
-
-runtime_client = RuntimeClient(region_id="cn-southwest-2")
-
-# 创建 Agent：artifact_source_config 与 identity_config 为必填；
-# 只传 name/description 会返回 400：Artifact source cannot be null
-# 镜像地址必须是有效 URL 格式（形如 swr.<region>.myhuaweicloud.com/<org>/<repo>:<tag>），
-# 含尖括号的占位符会被服务端拒绝：Image URL must be a valid URL format
-image_url = "swr.cn-southwest-2.myhuaweicloud.com/my-org/my-repo:latest"   # 替换为你的镜像地址
-agent = runtime_client.create_agent(
-    name="my-agent",
-    description="my agent description",
-    artifact_source_config={"url": image_url},
-    identity_config={"authorizer_type": "IAM"},
-)
-agent_id = agent["id"]
-
-# 更新（只传需要修改的字段）
-runtime_client.update_agent(agent_id, description="updated description")
-
-# 列表（limit 不得小于 10，返回运行时列表）、按名称查找、按 ID 查找
-agents = runtime_client.get_agents(limit=10)
-found = runtime_client.find_agent_by_name("my-agent")
-detail = runtime_client.find_agent_by_id(agent_id)
-
-# 删除（内部先按名称查 ID，再删除）
-runtime_client.delete_agent_by_name("my-agent")
-```
-
 访问方式列表查询（`list_core_runtime_endpoints`）、版本列表查询（`list_core_runtime_versions`）、规格查询（`list_core_runtime_specs`）以及运行时与访问方式的标签管理方法为本次新增开放的管理面方法，没有对应的存量方法，直接使用新的调用方式即可，方法清单见表2。
 
 **表2** 管理面方法请求与响应类
@@ -196,6 +164,8 @@ runtime_client.delete_agent_by_name("my-agent")
 ```python
 from agentarts.sdk.service import ControlPlaneClient
 from huaweicloudsdkagentarts.v1 import (
+    CoreRunArtifactSource,
+    CoreRunIdentityCreateReqBody,
     CreateCoreRuntimeRequest,
     CreateCoreRuntimeRequestBody,
 )
@@ -203,13 +173,19 @@ from huaweicloudsdkagentarts.v1 import (
 cp = ControlPlaneClient("cn-southwest-2")
 resp = cp.sync_client.create_core_runtime(
     CreateCoreRuntimeRequest(
-        body=CreateCoreRuntimeRequestBody(name="your_agent_name")
+        body=CreateCoreRuntimeRequestBody(
+            name="my-agent",
+            artifact_source=CoreRunArtifactSource(
+                url="swr.cn-southwest-2.myhuaweicloud.com/my-org/my-repo:latest"  # 替换为你的镜像地址
+            ),
+            identity_configuration=CoreRunIdentityCreateReqBody(authorizer_type="IAM"),
+        )
     )
 )
 print(resp.id)
 ```
 
-`name` 在账号下唯一，以小写字母开头、小写字母或数字结尾，可包含小写字母、数字和中划线，长度 2-48 个字符。制品来源（`artifact_source`）、环境变量（`environment_variables`）、网络配置（`network_config`）等其他字段使用对应的模型类构造，请参见API参考。
+`artifact_source` 与 `identity_configuration` 为必填：只传 `name` 会返回 400（`Artifact source cannot be null`），镜像地址必须是有效 URL 格式，含尖括号的占位符会被服务端拒绝（`Image URL must be a valid URL format`）。`name` 在账号下唯一，以小写字母开头、小写字母或数字结尾，可包含小写字母、数字和中划线（**不支持下划线**），长度 2-48 个字符。环境变量、网络配置等其他字段使用对应的模型类构造，请参见API参考。
 
 **查询 Agent 运行时列表**
 
@@ -232,10 +208,10 @@ for item in resp.items or []:
 from huaweicloudsdkagentarts.v1 import DeleteCoreRuntimeRequest, ListCoreRuntimesRequest
 
 resp = cp.sync_client.list_core_runtimes(
-    ListCoreRuntimesRequest(name="your_agent_name", match_type="EXACT")
+    ListCoreRuntimesRequest(name="my-agent", match_type="EXACT")
 )
 target = next(
-    (item for item in (resp.items or []) if item.name == "your_agent_name"),
+    (item for item in (resp.items or []) if item.name == "my-agent"),
     None,
 )
 if target is not None:
@@ -252,7 +228,7 @@ if target is not None:
 from huaweicloudsdkagentarts.v1 import ShowCoreRuntimeRequest
 
 resp = cp.sync_client.show_core_runtime(
-    ShowCoreRuntimeRequest(runtime_id="your_runtime_id")
+    ShowCoreRuntimeRequest(runtime_id="your_runtime_id")   # 替换为真实运行时 ID
 )
 print(resp.name, resp.status, resp.latest_version)
 ```
@@ -269,7 +245,7 @@ from huaweicloudsdkagentarts.v1 import (
 
 resp = cp.sync_client.update_core_runtime(
     UpdateCoreRuntimeRequest(
-        runtime_id="your_runtime_id",
+        runtime_id="your_runtime_id",   # 替换为真实运行时 ID
         body=UpdateCoreRuntimeRequestBody(description="新的描述"),
     )
 )
