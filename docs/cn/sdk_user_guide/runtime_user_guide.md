@@ -135,12 +135,13 @@ runtime_client = RuntimeClient(region_id="cn-southwest-2")
 
 # 创建 Agent：artifact_source_config 与 identity_config 为必填；
 # 只传 name/description 会返回 400：Artifact source cannot be null
+# 镜像地址必须是有效 URL 格式（形如 swr.<region>.myhuaweicloud.com/<org>/<repo>:<tag>），
+# 含尖括号的占位符会被服务端拒绝：Image URL must be a valid URL format
+image_url = "swr.cn-southwest-2.myhuaweicloud.com/my-org/my-repo:latest"   # 替换为你的镜像地址
 agent = runtime_client.create_agent(
     name="my-agent",
     description="my agent description",
-    artifact_source_config={
-        "url": "swr.cn-southwest-2.myhuaweicloud.com/<org>/<repo>:<tag>"
-    },
+    artifact_source_config={"url": image_url},
     identity_config={"authorizer_type": "IAM"},
 )
 agent_id = agent["id"]
@@ -148,7 +149,7 @@ agent_id = agent["id"]
 # 更新（只传需要修改的字段）
 runtime_client.update_agent(agent_id, description="updated description")
 
-# 列表（limit 不得小于 10）、按名称查找、按 ID 查找
+# 列表（limit 不得小于 10，返回运行时列表）、按名称查找、按 ID 查找
 agents = runtime_client.get_agents(limit=10)
 found = runtime_client.find_agent_by_name("my-agent")
 detail = runtime_client.find_agent_by_id(agent_id)
