@@ -293,6 +293,31 @@ create_model_provider(
 
 **返回值**：`RequestResult` 对象
 
+**示例**
+
+```python
+from agentarts.sdk.custom_model_provider import CustomModelProviderClient
+
+provider_client = CustomModelProviderClient()
+
+result = provider_client.create_model_provider(
+    name="my-provider",
+    base_url="https://example.com/v1",
+    credential_configuration={
+        "provider_configuration": {
+            "credential_provider_type": "api_key",
+            "credential_provider": {
+                "api_key_credential_provider": {
+                    "provider_name": "my-provider-key",
+                    "credential_location": "header",
+                }
+            },
+        }
+    },
+)
+provider_id = result.data["id"]
+```
+
 #### update_model_provider
 
 更新现有的模型提供商。
@@ -421,6 +446,24 @@ create_model(
 | description | str | 否 | None | 模型的详细描述，0-1000 个字符 |
 
 **返回值**：`RequestResult` 对象
+
+**示例**
+
+```python
+model = provider_client.create_model(
+    model_provider_id=provider_id,
+    model="qwen2.5-72b",
+    model_service_name="my-model",
+    type_=["completions"],
+    protocol="openai",
+)
+model_id = model.data["id"]
+
+# 查询 / 列表 / 删除
+provider_client.get_model(provider_id, model_id)
+provider_client.list_models(provider_id)
+provider_client.delete_model(provider_id, model_id)
+```
 
 #### update_model
 
@@ -552,6 +595,24 @@ create_model_proxy(
 **返回值**：`RequestResult` 对象
 
 **异常**：`ValueError` - 如果委托创建失败且未提供 agency_name
+
+**示例**
+
+```python
+proxy = provider_client.create_model_proxy(
+    custom_model_provider_id=provider_id,
+    name="my-proxy",        # 未提供时默认 model-proxy-<8位随机串>
+)
+gateway_id = proxy.data["gateway_id"]
+
+# 更新标签 / 解绑
+provider_client.update_model_proxy(gateway_id, tags=[{"key": "env", "value": "test"}])
+provider_client.batch_disassociate_model_proxies([
+    {"custom_model_provider_id": provider_id, "gateway_id": gateway_id},
+])
+```
+
+> **注意**：创建模型代理时服务端可能校验模型提供商的 `base_url` 连通性；地址不可达时会返回 `AgentArts.02000500 Connection timed out`，请使用真实可访问的模型服务地址。
 
 #### update_model_proxy
 

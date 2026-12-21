@@ -124,6 +124,39 @@ cp = ControlPlaneClient("cn-southwest-2")
 
 访问方式的存量方法按名称（`endpoint_name`）定位资源，新方法使用访问方式 ID（`endpoint_id`），可通过 `list_core_runtime_endpoints` 返回的 `items` 中的 `id` 字段获取。
 
+> **已知限制**：存量访问方式方法（`create_agent_endpoint`、`update_agent_endpoint`、`find_agent_endpoint`、`delete_agent_endpoint`）构造的请求与服务端当前契约不一致（创建缺少 `name` 字段，查询/更新/删除把名称当 `endpoint_id` 发送），调用会返回 400。请改用新的访问方式方法（`create_core_runtime_endpoint` 等），待存量方法修复前不要使用。
+
+**存量方法调用示例**
+
+```python
+from agentarts.sdk.service import RuntimeClient
+
+runtime_client = RuntimeClient(region_id="cn-southwest-2")
+
+# 创建 Agent：artifact_source_config 与 identity_config 为必填；
+# 只传 name/description 会返回 400：Artifact source cannot be null
+agent = runtime_client.create_agent(
+    name="my-agent",
+    description="my agent description",
+    artifact_source_config={
+        "url": "swr.cn-southwest-2.myhuaweicloud.com/<org>/<repo>:<tag>"
+    },
+    identity_config={"authorizer_type": "IAM"},
+)
+agent_id = agent["id"]
+
+# 更新（只传需要修改的字段）
+runtime_client.update_agent(agent_id, description="updated description")
+
+# 列表（limit 不得小于 10）、按名称查找、按 ID 查找
+agents = runtime_client.get_agents(limit=10)
+found = runtime_client.find_agent_by_name("my-agent")
+detail = runtime_client.find_agent_by_id(agent_id)
+
+# 删除（内部先按名称查 ID，再删除）
+runtime_client.delete_agent_by_name("my-agent")
+```
+
 访问方式列表查询（`list_core_runtime_endpoints`）、版本列表查询（`list_core_runtime_versions`）、规格查询（`list_core_runtime_specs`）以及运行时与访问方式的标签管理方法为本次新增开放的管理面方法，没有对应的存量方法，直接使用新的调用方式即可，方法清单见表2。
 
 **表2** 管理面方法请求与响应类

@@ -400,6 +400,22 @@ create_gateway(
 
 **异常**：`ValueError` - 如果代理创建失败且未提供 agency_name
 
+**示例**
+
+```python
+from agentarts.sdk.gateway import GatewayClient
+
+gateway_client = GatewayClient()
+result = gateway_client.create_gateway(name="my-gateway", description="测试网关")
+gateway_id = result.data["gateway_id"]
+
+# 查询 / 列表 / 更新 / 删除
+gateway_client.get_gateway(gateway_id)
+gateway_client.list_gateways(name="my-gateway")
+gateway_client.update_gateway(gateway_id, description="updated")
+gateway_client.delete_gateway(gateway_id)
+```
+
 #### update_gateway
 
 更新现有的网关。
@@ -524,6 +540,28 @@ create_gateway_target(
 | credential_provider_configuration | Dict | 否 | {"credential_provider_type": "none"} | 凭证提供者配置 |
 
 **返回值**：`RequestResult` 对象
+
+**示例**
+
+```python
+result = gateway_client.create_gateway_target(
+    gateway_id=gateway_id,
+    name="my-target",
+    target_configuration={
+        "mcp_server": {
+            "endpoint": "https://example.com/mcp",
+            "server_type": "sse",   # sse 或 streamable_http
+        }
+    },
+)
+target_id = result.data["target"]["target_id"]
+
+# 查询 / 更新 / 列表 / 删除
+gateway_client.get_gateway_target(gateway_id, target_id)
+gateway_client.update_gateway_target(gateway_id, target_id, description="updated")
+gateway_client.list_gateway_targets(gateway_id)
+gateway_client.delete_gateway_target(gateway_id, target_id)
+```
 
 #### update_gateway_target
 

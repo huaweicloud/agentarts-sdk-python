@@ -435,6 +435,25 @@ create_space(
 | status | str | Space 状态 |
 | created_at | int | 创建时间戳 |
 
+**示例**
+
+```python
+from agentarts.sdk.memory import MemoryClient
+
+memory_client = MemoryClient(region_name="cn-southwest-2")
+
+# 创建空间：存量方法自动创建 API Key 并回填到返回结果
+space = memory_client.create_space(name="my-space")   # message_ttl_hours 默认 168
+space_id = space.id
+# space.api_key 为明文 API Key，仅创建时可见，请妥善保存，不要打印到日志
+
+# 列表 / 详情 / 更新 / 删除
+memory_client.list_spaces(limit=20)
+memory_client.get_space(space_id)
+memory_client.update_space(space_id, description="updated")
+memory_client.delete_space(space_id)
+```
+
 ##### list_spaces
 
 列出所有 Space。
