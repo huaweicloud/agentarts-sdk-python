@@ -259,10 +259,10 @@ from huaweicloudsdkagentarts.v1 import ShowCoreBrowserProfileRequest
 
 resp = cp.sync_client.show_core_browser_profile(
     ShowCoreBrowserProfileRequest(
-        x_hw_agentarts_browser_profile_id="your_profile_id"
+        profile_id="your_profile_id"
     )
 )
-print(resp.id, resp.name)
+print(resp.body.id, resp.body.name)
 ```
 
 请求参数 `x_hw_agentarts_browser_profile_id` 即配置文件 ID。详情内容在响应的 `body` 字段中。删除配置文件使用 `delete_core_browser_profile`，请求参数相同。
@@ -271,7 +271,7 @@ print(resp.id, resp.name)
 
 ### 配置文件标签
 
-配置文件标签方法与浏览器标签方法一一对应，调用方式相同，将请求类替换为表2中对应的配置文件标签类即可，资源 ID 参数为 `x_hw_agentarts_browser_profile_id`（配置文件 ID）。
+配置文件标签方法与浏览器标签方法一一对应，调用方式相同，将请求类替换为表2中对应的配置文件标签类即可，资源 ID 字段为 `profile_id`（配置文件 ID，对应请求头 `X-Hw-Agentarts-Browser-Profile-Id`）。
 
 **为配置文件添加标签**
 
@@ -284,7 +284,7 @@ from huaweicloudsdkagentarts.v1 import (
 
 cp.sync_client.batch_create_core_browser_profile_tags(
     BatchCreateCoreBrowserProfileTagsRequest(
-        x_hw_agentarts_browser_profile_id="your_profile_id",
+        profile_id="your_profile_id",
         body=BatchCreateCoreBrowserProfileTagsRequestBody(
             tags=[CoreToolsTagForPostTMS(key="env", value="prod")]
         ),
@@ -319,7 +319,7 @@ from huaweicloudsdkagentarts.v1 import ShowCoreBrowserSessionRequest
 resp = cp.sync_client.show_core_browser_session(
     ShowCoreBrowserSessionRequest(
         browser_id="your_browser_id",
-        x_hw_agent_arts_code_interpreter_session_id="your_session_id",
+        session_id="your_session_id",
     )
 )
 print(resp.session_id, resp.status)
@@ -333,7 +333,7 @@ from huaweicloudsdkagentarts.v1 import StopCoreBrowserSessionRequest
 cp.sync_client.stop_core_browser_session(
     StopCoreBrowserSessionRequest(
         browser_id="your_browser_id",
-        x_hw_agent_arts_code_interpreter_session_id="your_session_id",
+        session_id="your_session_id",
     )
 )
 ```

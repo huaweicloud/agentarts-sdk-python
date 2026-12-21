@@ -123,6 +123,87 @@ for item in resp.gateways or []:
 
 字段说明、是否必选、取值范围请参见[API参考](https://support.huaweicloud.com/api-agentarts/agentarts_07_0028.html)中对应接口页。
 
+**与存量行为的差异与等价写法**
+
+存量`create_gateway`与`create_gateway_target`会在 SDK 内补默认值并编排 IAM 委托；生成接口直接透传请求体。完全等价的写法如下：
+
+```python
+import json
+
+from agentarts.sdk.service import ControlPlaneClient, IAMClient
+from huaweicloudsdkagentarts.v1 import (
+    CoreGatewayCredentialProviderConfiguration,
+    CoreGatewayLogDeliveryConfigurationRequestBody,
+    CoreGatewayMcpServerTargetConfiguration,
+    CoreGatewayOutboundNetworkConfiguration,
+    CoreGatewayTargetConfiguration,
+    CreateCoreGatewayRequest,
+    CreateCoreGatewayRequestBody,
+    CreateCoreGatewayTargetRequest,
+    CreateCoreGatewayTargetRequestBody,
+)
+
+cp = ControlPlaneClient("cn-southwest-2")
+
+# 1) 复刻存量 create_gateway 的 IAM 委托引导（已存在时忽略 409）
+iam = IAMClient()
+try:
+    iam.create_agency_with_policy(
+        agency_name="AgentArtsCoreGateway",
+        trust_policy=json.dumps({
+            "Version": "5.0",
+            "Statement": [{
+                "Action": ["sts:agencies:assume"],
+                "Effect": "Allow",
+                "Principal": {"Service": ["service.WorkloadSandboxMetadata"]},
+            }],
+        }),
+        policy_name="AgentArtsCoreGatewayIdentityAgencyPolicy",
+    )
+except Exception as exc:
+    if "409" not in str(exc):
+        raise
+
+# 2) 复刻存量 create_gateway 的默认值与委托
+resp = cp.sync_client.create_core_gateway(
+    CreateCoreGatewayRequest(
+        body=CreateCoreGatewayRequestBody(
+            name="gateway-xxxxxxxx",          # 存量为 gateway-<8位随机串>
+            protocol_type="mcp",
+            authorizer_type="iam",
+            agency_name="AgentArtsCoreGateway",
+            log_delivery_configuration=CoreGatewayLogDeliveryConfigurationRequestBody(
+                enabled=False
+            ),
+            outbound_network_configuration=CoreGatewayOutboundNetworkConfiguration(
+                network_mode="public"
+            ),
+        )
+    )
+)
+
+# 3) 复刻存量 create_gateway_target 的默认值
+cp.sync_client.create_core_gateway_target(
+    CreateCoreGatewayTargetRequest(
+        gateway_id=resp.gateway_id,
+        body=CreateCoreGatewayTargetRequestBody(
+            name="target-xxxxxxxx",           # 存量为 target-<8位随机串>
+            target_configuration=CoreGatewayTargetConfiguration(
+                mcp_server=CoreGatewayMcpServerTargetConfiguration(
+                    endpoint="https://example.com/mcp",
+                    server_type="sse",
+                )
+            ),
+            credential_provider_configuration=CoreGatewayCredentialProviderConfiguration(
+                credential_provider_type="none"
+            ),
+        ),
+    )
+)
+```
+
+> 存量`update_gateway`与`update_gateway_target`会校验至少提供一个可更新字段；新接口不做客户端校验，请自行保证请求体非空。
+
 **创建网关**
 
 ```python
@@ -152,6 +233,28 @@ for item in resp.gateways or []:
     print(item.gateway_id, item.name)
 ```
 
+**获取网关详情与更新**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    ShowCoreGatewayRequest,
+    UpdateCoreGatewayRequest,
+    UpdateCoreGatewayRequestBody,
+)
+
+detail = cp.sync_client.show_core_gateway(
+    ShowCoreGatewayRequest(gateway_id="your_gateway_id")
+)
+print(detail.status, detail.authorizer_type)
+
+cp.sync_client.update_core_gateway(
+    UpdateCoreGatewayRequest(
+        gateway_id="your_gateway_id",
+        body=UpdateCoreGatewayRequestBody(description="新的描述"),
+    )
+)
+```
+
 **删除网关**
 
 ```python
@@ -159,6 +262,75 @@ from huaweicloudsdkagentarts.v1 import DeleteCoreGatewayRequest
 
 cp.sync_client.delete_core_gateway(
     DeleteCoreGatewayRequest(gateway_id="your_gateway_id")
+)
+```
+
+**创建网关目标**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    CoreGatewayMcpServerTargetConfiguration,
+    CoreGatewayTargetConfiguration,
+    CreateCoreGatewayTargetRequest,
+    CreateCoreGatewayTargetRequestBody,
+)
+
+resp = cp.sync_client.create_core_gateway_target(
+    CreateCoreGatewayTargetRequest(
+        gateway_id="your_gateway_id",
+        body=CreateCoreGatewayTargetRequestBody(
+            name="your_target_name",
+            target_configuration=CoreGatewayTargetConfiguration(
+                mcp_server=CoreGatewayMcpServerTargetConfiguration(
+                    endpoint="https://example.com/mcp",
+                    server_type="sse",
+                )
+            ),
+        ),
+    )
+)
+print(resp.target.target_id)
+```
+
+**查询、获取、更新与删除网关目标**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    DeleteCoreGatewayTargetRequest,
+    ListCoreGatewayTargetsRequest,
+    ShowCoreGatewayTargetRequest,
+    UpdateCoreGatewayTargetRequest,
+    UpdateCoreGatewayTargetRequestBody,
+)
+
+resp = cp.sync_client.list_core_gateway_targets(
+    ListCoreGatewayTargetsRequest(gateway_id="your_gateway_id", limit=10)
+)
+print(resp.total)
+for item in resp.targets or []:
+    print(item.target_id, item.name)
+
+detail = cp.sync_client.show_core_gateway_target(
+    ShowCoreGatewayTargetRequest(
+        gateway_id="your_gateway_id",
+        target_id="your_target_id",
+    )
+)
+print(detail.target.status)
+
+cp.sync_client.update_core_gateway_target(
+    UpdateCoreGatewayTargetRequest(
+        gateway_id="your_gateway_id",
+        target_id="your_target_id",
+        body=UpdateCoreGatewayTargetRequestBody(description="新的描述"),
+    )
+)
+
+cp.sync_client.delete_core_gateway_target(
+    DeleteCoreGatewayTargetRequest(
+        gateway_id="your_gateway_id",
+        target_id="your_target_id",
+    )
 )
 ```
 

@@ -46,22 +46,17 @@ for item in resp.items or []:
 
 ### 异步调用
 
-异步调用使用`cp.async_client`，方法名以`_async`结尾：
+异步调用使用`cp.async_client`，方法名以`_async`结尾。这些方法返回 `FutureSdkResponse`，通过 `result()` 获取响应：
 
 ```python
-import asyncio
-
 from agentarts.sdk.service import ControlPlaneClient
 from huaweicloudsdkagentarts.v1 import ListCoreRuntimesRequest
 
-
-async def main():
-    cp = ControlPlaneClient("cn-southwest-2")
-    resp = await cp.async_client.list_core_runtimes_async(ListCoreRuntimesRequest(limit=10))
-    print(resp.total)
-
-
-asyncio.run(main())
+cp = ControlPlaneClient("cn-southwest-2")
+resp = cp.async_client.list_core_runtimes_async(
+    ListCoreRuntimesRequest(limit=10)
+).result()
+print(resp.total)
 ```
 
 ## 获取新发布的管理面 API

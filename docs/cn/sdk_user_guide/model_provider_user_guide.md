@@ -75,7 +75,7 @@ provider_id = provider.id
 # 创建模型服务
 model = cp.sync_client.create_custom_model_provider_model(
     CreateCustomModelProviderModelRequest(
-        model_provider_id=provider_id,
+        custom_model_provider_id=provider_id,
         body=CreateCustomModelProviderModelRequestBody(
             model="qwen2.5-72b",
             model_service_name="my-model",
@@ -103,7 +103,7 @@ print(proxy.gateway_id)
 providers = cp.sync_client.list_custom_model_providers(ListCustomModelProvidersRequest(limit=10))
 print(providers.total)
 models = cp.sync_client.list_custom_model_provider_models(
-    ListCustomModelProviderModelsRequest(model_provider_id=provider_id, limit=10)
+    ListCustomModelProviderModelsRequest(custom_model_provider_id=provider_id, limit=10)
 )
 print(models.total)
 quotas = cp.sync_client.list_model_management_quotas(ListModelManagementQuotasRequest())
@@ -156,6 +156,49 @@ quotas = cp.sync_client.list_model_management_quotas(ListModelManagementQuotasRe
 | list_model_management_quotas | ListModelManagementQuotasRequest | ListModelManagementQuotasResponse |
 
 字段说明、是否必选、取值范围请参见API参考中对应接口页，例如[创建模型提供商](https://support.huaweicloud.com/api-agentarts/CreateCustomModelProvider.html)、[创建模型服务](https://support.huaweicloud.com/api-agentarts/CreateCustomModelProviderModel.html)、[创建模型代理](https://support.huaweicloud.com/api-agentarts/CreateModelProxy.html)、[查询配额](https://support.huaweicloud.com/api-agentarts/ListModelManagementQuotas.html)。
+
+> **与存量 create_model_proxy 的行为差异**：存量在未传`name`时默认为`model-proxy-<8位随机串>`，`inbound_authorizer_type`默认`iam`，未传`agency_name`时自动创建/复用 IAM 委托`AgentArtsCoreGateway`并挂载`AgentArtsCoreGatewayIdentityAgencyPolicy`；生成接口直接透传请求体，不补这些默认值。**等价于存量行为的写法**：
+
+```python
+import json
+
+from agentarts.sdk.service import ControlPlaneClient, IAMClient
+from huaweicloudsdkagentarts.v1 import CreateModelProxyRequest, CreateModelProxyRequestBody
+
+cp = ControlPlaneClient("cn-southwest-2")
+
+# 1) 复刻存量委托引导（已存在时忽略 409；与网关创建中的委托引导相同）
+iam = IAMClient()
+try:
+    iam.create_agency_with_policy(
+        agency_name="AgentArtsCoreGateway",
+        trust_policy=json.dumps({
+            "Version": "5.0",
+            "Statement": [{
+                "Action": ["sts:agencies:assume"],
+                "Effect": "Allow",
+                "Principal": {"Service": ["service.WorkloadSandboxMetadata"]},
+            }],
+        }),
+        policy_name="AgentArtsCoreGatewayIdentityAgencyPolicy",
+    )
+except Exception as exc:
+    if "409" not in str(exc):
+        raise
+
+# 2) 复刻存量 create_model_proxy 的默认值
+proxy = cp.sync_client.create_model_proxy(
+    CreateModelProxyRequest(
+        body=CreateModelProxyRequestBody(
+            custom_model_provider_id="your_provider_id",
+            name="model-proxy-xxxxxxxx",       # 存量默认 model-proxy-<8位随机串>
+            inbound_authorizer_type="iam",     # 存量默认 iam
+            agency_name="AgentArtsCoreGateway",
+        )
+    )
+)
+print(proxy.gateway_id)
+```
 
 **创建模型提供商**
 

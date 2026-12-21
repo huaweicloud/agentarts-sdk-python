@@ -182,7 +182,9 @@ print(resp.id)
 ```python
 from huaweicloudsdkagentarts.v1 import ListCoreRuntimesRequest
 
-resp = cp.sync_client.list_core_runtimes(ListCoreRuntimesRequest(limit=10))
+resp = cp.sync_client.list_core_runtimes(
+    ListCoreRuntimesRequest(offset=1, limit=10)  # 存量 get_agents 默认 offset=1、limit=10
+)
 print(resp.total)
 for item in resp.items or []:
     print(item.id, item.name, item.status)
@@ -240,6 +242,8 @@ resp = cp.sync_client.update_core_runtime(
 print(resp.latest_version)
 ```
 
+> **与存量 update_agent 的差异**：存量在未传 `description` 时仍会发送空串（即清空描述），并支持透传 `network_config`/`agent_gateway_id`；新接口只发送显式字段，且 `network_config`/`agent_gateway_id`/`arch` 为创建时字段，`update_core_runtime` 不接受。若要复刻存量“未传描述即清空”的效果，显式传 `description=""`；这两个创建时字段无法通过新 update 修改。
+
 **创建访问方式**
 
 ```python
@@ -285,7 +289,60 @@ cp.sync_client.delete_core_runtime_endpoint(
 )
 ```
 
-访问方式的查询详情（`show_core_runtime_endpoint`）与更新（`update_core_runtime_endpoint`）同样使用 `runtime_id` 与 `endpoint_id` 参数。
+**获取访问方式详情并更新**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    ShowCoreRuntimeEndpointRequest,
+    UpdateCoreRuntimeEndpointRequest,
+    UpdateCoreRuntimeEndpointRequestBody,
+)
+
+detail = cp.sync_client.show_core_runtime_endpoint(
+    ShowCoreRuntimeEndpointRequest(
+        runtime_id="your_runtime_id",
+        endpoint_id="your_endpoint_id",
+    )
+)
+print(detail.id, detail.name, detail.target_version_name)
+
+cp.sync_client.update_core_runtime_endpoint(
+    UpdateCoreRuntimeEndpointRequest(
+        runtime_id="your_runtime_id",
+        endpoint_id="your_endpoint_id",
+        body=UpdateCoreRuntimeEndpointRequestBody(
+            description="新的描述",
+            target_version_name="v2",
+        ),
+    )
+)
+```
+
+**按名称定位访问方式（等价存量按 endpoint_name 操作）**
+
+存量的`update_agent_endpoint`/`delete_agent_endpoint`/`find_agent_endpoint`按名称定位，新接口使用`endpoint_id`。等价写法为先查列表取 ID：
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    DeleteCoreRuntimeEndpointRequest,
+    ListCoreRuntimeEndpointsRequest,
+)
+
+endpoints = cp.sync_client.list_core_runtime_endpoints(
+    ListCoreRuntimeEndpointsRequest(runtime_id="your_runtime_id", limit=100)
+)
+endpoint = next(
+    (item for item in (endpoints.items or []) if item.name == "your_endpoint_name"),
+    None,
+)
+if endpoint is not None:
+    cp.sync_client.delete_core_runtime_endpoint(
+        DeleteCoreRuntimeEndpointRequest(
+            runtime_id="your_runtime_id",
+            endpoint_id=endpoint.id,
+        )
+    )
+```
 
 **查询版本列表与运行时规格**
 
@@ -326,7 +383,33 @@ cp.sync_client.batch_create_core_runtime_tags(
 )
 ```
 
-删除标签使用 `batch_delete_core_runtime_tags`；查询单个运行时的标签使用 `list_core_runtime_tags`；查询账号下所有运行时标签使用 `list_all_core_runtime_tags`；按标签过滤运行时使用 `list_core_runtime_by_tags`；按标签统计运行时数量使用 `show_core_runtime_nums_by_tags`。访问方式标签方法与运行时标签方法一一对应，资源 ID 参数为 `endpoint_id`，方法清单见表2。
+**查询与删除运行时标签**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    BatchDeleteCoreRuntimeTagsRequest,
+    BatchDeleteRuntimeTagsRequestBody,
+    CoreRunTagForPostTMS,
+    ListCoreRuntimeTagsRequest,
+)
+
+tags_resp = cp.sync_client.list_core_runtime_tags(
+    ListCoreRuntimeTagsRequest(runtime_id="your_runtime_id")
+)
+for tag in tags_resp.tags or []:
+    print(tag.key, tag.value)
+
+cp.sync_client.batch_delete_core_runtime_tags(
+    BatchDeleteCoreRuntimeTagsRequest(
+        runtime_id="your_runtime_id",
+        body=BatchDeleteRuntimeTagsRequestBody(
+            tags=[CoreRunTagForPostTMS(key="env", value="prod")]
+        ),
+    )
+)
+```
+
+查询账号下所有运行时标签使用 `list_all_core_runtime_tags`；按标签过滤运行时使用 `list_core_runtime_by_tags`；按标签统计运行时数量使用 `show_core_runtime_nums_by_tags`。访问方式标签方法与运行时标签方法一一对应，资源 ID 参数为 `endpoint_id`，方法清单见表2。
 
 Agent 调用（`invoke_agent`）、命令执行（`exec_command`）、文件上传下载（`upload_files`/`download_files`）、会话管理（`start_session`/`stop_session`）等数据面方法，以及本文介绍的 `AgentArtsRuntimeApp` 服务端能力的调用方式不变，无需修改。
 

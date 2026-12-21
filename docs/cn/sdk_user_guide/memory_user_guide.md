@@ -40,7 +40,7 @@ Memory 数据面端点可以通过以下方式配置（按优先级排序）：
 
 2. **初始化参数**：
    ```python
-   client = MemoryClient(
+   memoryClient = MemoryClient(
        region_name="cn-north-4",
        endpoint="https://your-custom-endpoint.com"
    )
@@ -65,7 +65,7 @@ export HUAWEICLOUD_SDK_MEMORY_API_KEY="your-memory-api-key"
 ```python
 from agentarts.sdk.memory import MemoryClient
 
-client = MemoryClient(api_key="your-memory-api-key")
+memoryClient = MemoryClient(api_key="your-memory-api-key")
 ```
 
 ## SDK 架构
@@ -117,8 +117,8 @@ def client_mode_example():
     print(f"Space ID: {space_id}")
 
     # 2~4. 数据面：会话、消息读写使用 MemoryClient
-    with MemoryClient() as client:
-        session_data = client.create_memory_session(
+    with MemoryClient() as memoryClient:
+        session_data = memoryClient.create_memory_session(
             space_id=space_id,
             actor_id="user-001",
             assistant_id="assistant-001",
@@ -130,7 +130,7 @@ def client_mode_example():
             TextMessage(role="user", content="你好，我想了解机器学习的基础知识", actor_id="user-001"),
             TextMessage(role="assistant", content="机器学习是人工智能的一个分支，主要研究如何让计算机从数据中学习规律。", actor_id="assistant-001"),
         ]
-        client.add_messages(space_id=space_id, session_id=session_id, messages=messages)
+        memoryClient.add_messages(space_id=space_id, session_id=session_id, messages=messages)
         print("消息添加成功")
 
         print("\n等待记忆系统处理...")
@@ -143,7 +143,7 @@ def client_mode_example():
         print(f"发现 {len(memories.items or [])} 条记忆")
 
         # 6. 搜索记忆（数据面）
-        search_results = client.search_memories(
+        search_results = memoryClient.search_memories(
             space_id=space_id,
             filters=MemorySearchFilter(query="机器学习", top_k=3),
         )
@@ -252,6 +252,36 @@ if __name__ == "__main__":
 
 字段说明、是否必选、取值范围请参见API参考中对应接口页，例如[创建记忆空间](https://support.huaweicloud.com/api-agentarts/CreateCoreSpace.html)。
 
+> **与存量行为的差异**：存量`create_space`会自动创建 API Key 并回填到返回结果，默认`message_ttl_hours=168`、默认开启公网访问；新方法`create_core_space`直接透传请求体，不会自动创建 API Key。存量`list_memories`使用数据面 API Key 认证；新方法`list_core_space_memories`为管理面接口，使用 AK/SK 认证，如需原有数据面过滤/认证行为请继续使用数据面方法。
+
+**等价于存量 create_space 的写法**
+
+```python
+from agentarts.sdk.service import ControlPlaneClient
+from huaweicloudsdkagentarts.v1 import (
+    CreateCoreSpaceApiKeyRequest,
+    CreateCoreSpaceNetworkRequestBody,
+    CreateCoreSpaceRequest,
+    CreateCoreSpaceRequestBody,
+)
+
+cp = ControlPlaneClient("cn-southwest-2")
+key_resp = cp.sync_client.create_core_space_api_key(CreateCoreSpaceApiKeyRequest())
+space_resp = cp.sync_client.create_core_space(
+    CreateCoreSpaceRequest(
+        body=CreateCoreSpaceRequestBody(
+            name="your_space_name",
+            message_ttl_hours=168,            # 存量默认 168
+            api_key_id=key_resp.id,
+            network_access=CreateCoreSpaceNetworkRequestBody(
+                public_access_enable=True     # 存量默认开启公网访问
+            ),
+        )
+    )
+)
+print(space_resp.body, key_resp.api_key)  # 等价于存量返回结果中的 space + api_key/api_key_id
+```
+
 **创建记忆空间**
 
 ```python
@@ -267,7 +297,7 @@ resp = cp.sync_client.create_core_space(
         body=CreateCoreSpaceRequestBody(name="your_space_name")
     )
 )
-print(resp)
+print(resp.body)
 ```
 
 **查询记忆空间列表**
@@ -275,10 +305,42 @@ print(resp)
 ```python
 from huaweicloudsdkagentarts.v1 import ListCoreSpacesRequest
 
-resp = cp.sync_client.list_core_spaces(ListCoreSpacesRequest(limit=10))
+resp = cp.sync_client.list_core_spaces(
+    ListCoreSpacesRequest(limit=20, offset=0)  # 存量 listSpaces 默认 limit=20、offset=0
+)
 print(resp.total)
 for item in resp.spaces or []:
     print(item.name)
+```
+
+**获取详情、更新与删除**
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    DeleteCoreSpaceRequest,
+    ShowCoreSpaceRequest,
+    UpdateCoreSpaceRequest,
+    UpdateCoreSpaceRequestBody,
+)
+
+detail = cp.sync_client.show_core_space(
+    ShowCoreSpaceRequest(space_id="your_space_id")
+)
+print(detail.body.status)
+
+cp.sync_client.update_core_space(
+    UpdateCoreSpaceRequest(
+        space_id="your_space_id",
+        body=UpdateCoreSpaceRequestBody(
+            description="新的描述",
+            message_ttl_hours=168,
+        ),
+    )
+)
+
+cp.sync_client.delete_core_space(
+    DeleteCoreSpaceRequest(space_id="your_space_id")
+)
 ```
 
 **查询记忆列表**
@@ -289,8 +351,8 @@ from huaweicloudsdkagentarts.v1 import ListCoreSpaceMemoriesRequest
 resp = cp.sync_client.list_core_space_memories(
     ListCoreSpaceMemoriesRequest(space_id="your_space_id", limit=10)
 )
-print(resp.total)
-for item in resp.items or []:
+print(resp.body.total)
+for item in resp.body.items or []:
     print(item)
 ```
 
