@@ -15,7 +15,7 @@ from typing import Any
 
 import requests
 
-from agentarts.sdk.utils.constant import get_control_plane_endpoint, get_region
+from agentarts.sdk.utils.constant import get_knowledge_base_endpoint, get_region
 from agentarts.sdk.utils.user_agent import build_user_agent
 
 from .http_client import APIException
@@ -112,7 +112,7 @@ class KnowledgeBaseHttpService:
         """Get control plane base URL."""
         if self._endpoint:
             return self._endpoint.rstrip("/")
-        return get_control_plane_endpoint(self.region_name)
+        return get_knowledge_base_endpoint(self.region_name)
 
     def _make_request(
         self,
