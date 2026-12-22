@@ -31,7 +31,7 @@ def _response(status_code=200, body=None, content_type="application/json"):
 
 class TestKnowledgeBaseHttpService:
     def test_endpoint(self, service):
-        assert service.endpoint == "https://agentarts.cn-southwest-2.myhuaweicloud.com"
+        assert service.endpoint == "https://knowledge-base.cn-southwest-2.huaweicloud-agentarts.com"
 
     def test_custom_endpoint(self, monkeypatch):
         monkeypatch.setenv("HUAWEICLOUD_SDK_AK", "test-ak")
@@ -134,7 +134,7 @@ class TestV11SignMode:
             kwargs = svc.session.request.call_args.kwargs
             assert kwargs["params"] is None
             assert kwargs["url"] == (
-                "https://agentarts.cn-southwest-301.myhuaweicloud.com" + signed.uri
+                "https://knowledge-base.cn-southwest-301.huaweicloud-agentarts.com" + signed.uri
             )
             assert kwargs["headers"]["Authorization"].startswith("V11-HMAC-SHA256")
             svc.close()
@@ -167,3 +167,26 @@ class TestV11SignMode:
         ) as strategy_sign:
             service.get_chunk("kb1", "c1")
             strategy_sign.assert_called_once()
+
+
+class TestKnowledgeBaseEndpoint:
+    """KB-specific endpoint derivation (knowledge-base.{region}.huaweicloud-agentarts.com)."""
+
+    def test_env_override(self, monkeypatch):
+        monkeypatch.setenv("HUAWEICLOUD_SDK_AK", "test-ak")
+        monkeypatch.setenv("HUAWEICLOUD_SDK_SK", "test-sk")
+        monkeypatch.setenv("AGENTARTS_KNOWLEDGE_BASE_ENDPOINT", "https://kb.custom.example.com")
+        svc = KnowledgeBaseHttpService(region_name="cn-southwest-2")
+        assert svc.endpoint == "https://kb.custom.example.com"
+        svc.close()
+
+    def test_control_endpoint_env_does_not_affect_kb(self, monkeypatch):
+        from agentarts.sdk.utils.constant import get_knowledge_base_endpoint
+
+        monkeypatch.setenv(
+            "AGENTARTS_CONTROL_ENDPOINT", "https://agentarts.cn-southwest-2.myhuaweicloud.com"
+        )
+        monkeypatch.delenv("AGENTARTS_KNOWLEDGE_BASE_ENDPOINT", raising=False)
+        assert get_knowledge_base_endpoint("cn-southwest-2") == (
+            "https://knowledge-base.cn-southwest-2.huaweicloud-agentarts.com"
+        )
