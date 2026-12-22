@@ -212,3 +212,42 @@ class TestDefaultSignMode:
         assert svc._sign_mode == "sdk"
         assert svc._v11_signer is None
         svc.close()
+
+
+class TestAsyncKnowledgeBaseServiceSignMode:
+    """Async service initialization (covers sign_mode resolution in async path)."""
+
+    @pytest.mark.asyncio
+    async def test_async_default_is_v11(self, monkeypatch):
+        from agentarts.sdk.service.knowledge_base_service_async import AsyncKnowledgeBaseHttpService
+
+        monkeypatch.setenv("HUAWEICLOUD_SDK_AK", "test-ak")
+        monkeypatch.setenv("HUAWEICLOUD_SDK_SK", "test-sk")
+        monkeypatch.delenv("KB_SIGN_MODE", raising=False)
+        svc = AsyncKnowledgeBaseHttpService(region_name="cn-southwest-2")
+        assert svc._sign_mode == "v11"
+        assert svc._v11_signer is not None
+        assert svc.endpoint == "https://knowledge-base.cn-southwest-2.huaweicloud-agentarts.com"
+        await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_async_explicit_sdk_opt_out(self, monkeypatch):
+        from agentarts.sdk.service.knowledge_base_service_async import AsyncKnowledgeBaseHttpService
+
+        monkeypatch.setenv("HUAWEICLOUD_SDK_AK", "test-ak")
+        monkeypatch.setenv("HUAWEICLOUD_SDK_SK", "test-sk")
+        svc = AsyncKnowledgeBaseHttpService(region_name="cn-southwest-2", sign_mode="sdk")
+        assert svc._sign_mode == "sdk"
+        assert svc._v11_signer is None
+        await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_async_env_fallback(self, monkeypatch):
+        from agentarts.sdk.service.knowledge_base_service_async import AsyncKnowledgeBaseHttpService
+
+        monkeypatch.setenv("HUAWEICLOUD_SDK_AK", "test-ak")
+        monkeypatch.setenv("HUAWEICLOUD_SDK_SK", "test-sk")
+        monkeypatch.setenv("KB_SIGN_MODE", "sdk")
+        svc = AsyncKnowledgeBaseHttpService(region_name="cn-southwest-2")
+        assert svc._sign_mode == "sdk"
+        await svc.aclose()
