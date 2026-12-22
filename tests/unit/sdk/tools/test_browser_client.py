@@ -140,6 +140,17 @@ class TestBrowserClient(unittest.TestCase):
         assert self.client.automation_endpoint == "wss://auto.example.com"
         assert self.client.live_view_endpoint == "wss://live.example.com"
 
+    def test_start_session_forwards_profile_id(self):
+        with patch.object(DataBrowserHttpClient, "start_session") as m:
+            m.return_value = {"browser_name": "my-browser", "session_id": "s-1"}
+            self.client.start_session(
+                browser_name="my-browser",
+                session_name="my-session",
+                profile_id=UUID,
+                api_key="test-key",
+            )
+            assert m.call_args.kwargs["profile_id"] == UUID
+
     def test_start_session_bad_name(self):
         with self.assertRaises(ValueError):
             self.client.start_session(browser_name="b", session_id="s", session_name="!!")
@@ -501,7 +512,7 @@ class TestBrowserClient(unittest.TestCase):
                     session_name="my-session",
                     session_id=None,
                     viewport=None,
-                    profile_configuration=None,
+                    profile_id=None,
                     allowed_domains=None,
                     blocked_domains=None,
                     proxy_configuration=None,
@@ -514,7 +525,7 @@ class TestBrowserClient(unittest.TestCase):
         with patch("agentarts.sdk.tools.browser.browser_client.Browser") as MockBrowser:
             mock_client = MockBrowser.return_value
             viewport = {"width": 1440, "height": 900}
-            profile_configuration = {"profile_id": "profile-1"}
+            profile_id = "profile-1"
             proxy_configuration = {"server": "http://proxy.example.com:8080"}
 
             with browser_session(
@@ -526,7 +537,7 @@ class TestBrowserClient(unittest.TestCase):
                 api_key="test-key",
                 verify_ssl=False,
                 viewport=viewport,
-                profile_configuration=profile_configuration,
+                profile_id=profile_id,
                 allowed_domains=["example.com"],
                 proxy_configuration=proxy_configuration,
                 session_timeout=1800,
@@ -543,7 +554,7 @@ class TestBrowserClient(unittest.TestCase):
                 session_name="my-session",
                 session_id="session-1",
                 viewport=viewport,
-                profile_configuration=profile_configuration,
+                profile_id=profile_id,
                 allowed_domains=["example.com"],
                 blocked_domains=None,
                 proxy_configuration=proxy_configuration,
@@ -551,3 +562,38 @@ class TestBrowserClient(unittest.TestCase):
                 api_key="test-key",
             )
             mock_client.stop_session.assert_called_once_with(api_key="test-key")
+
+    def test_browser_session_real_client_forwards_profile_id(self):
+        """browser_session 转发的参数必须与真实 Browser.start_session 签名匹配。
+
+        不整体 mock Browser 类，走真实 start_session 代码路径，避免
+        kwarg 不匹配被 Mock 吞掉。
+        """
+        with (
+            patch.object(DataBrowserHttpClient, "start_session") as mock_start,
+            patch.object(DataBrowserHttpClient, "stop_session") as mock_stop,
+        ):
+            mock_start.return_value = {
+                "browser_name": "my-browser",
+                "session_id": "s-1",
+                "streams": {
+                    "automation_stream": {"stream_endpoint": "wss://auto.example.com"},
+                    "live_view_stream": {"stream_endpoint": "wss://live.example.com"},
+                },
+            }
+            mock_stop.return_value = {}
+
+            with browser_session(
+                "test-region",
+                "my-browser",
+                "my-session",
+                profile_id=UUID,
+                api_key="test-key",
+            ) as browser:
+                assert browser.session_id == "s-1"
+                assert browser.browser_name == "my-browser"
+
+            kwargs = mock_start.call_args.kwargs
+            assert kwargs["profile_id"] == UUID
+            assert kwargs["browser_name"] == "my-browser"
+            mock_stop.assert_called_once()
