@@ -15,7 +15,7 @@ from agentarts.sdk.service.knowledge_base_service import (
 def service(monkeypatch):
     monkeypatch.setenv("HUAWEICLOUD_SDK_AK", "test-ak")
     monkeypatch.setenv("HUAWEICLOUD_SDK_SK", "test-sk")
-    svc = KnowledgeBaseHttpService(region_name="cn-southwest-2")
+    svc = KnowledgeBaseHttpService(region_name="cn-southwest-2", sign_mode="sdk")
     yield svc
     svc.close()
 
@@ -156,7 +156,7 @@ class TestV11SignMode:
         with pytest.raises(ValueError, match="Unsupported sign_mode"):
             KnowledgeBaseHttpService(region_name="cn-southwest-301", sign_mode="bogus")
 
-    def test_default_sdk_mode_unchanged(self, service):
+    def test_explicit_sdk_mode_unchanged(self, service):
         from unittest.mock import patch
 
         assert service._sign_mode == "sdk"
@@ -190,3 +190,25 @@ class TestKnowledgeBaseEndpoint:
         assert get_knowledge_base_endpoint("cn-southwest-2") == (
             "https://knowledge-base.cn-southwest-2.huaweicloud-agentarts.com"
         )
+
+
+class TestDefaultSignMode:
+    """KB APIG only accepts V11; default must be v11 (sdk is explicit opt-out)."""
+
+    def test_default_is_v11(self, monkeypatch):
+        monkeypatch.setenv("HUAWEICLOUD_SDK_AK", "test-ak")
+        monkeypatch.setenv("HUAWEICLOUD_SDK_SK", "test-sk")
+        monkeypatch.delenv("KB_SIGN_MODE", raising=False)
+        svc = KnowledgeBaseHttpService(region_name="cn-southwest-2")
+        assert svc._sign_mode == "v11"
+        assert svc._v11_signer is not None
+        svc.close()
+
+    def test_env_can_opt_out_to_sdk(self, monkeypatch):
+        monkeypatch.setenv("HUAWEICLOUD_SDK_AK", "test-ak")
+        monkeypatch.setenv("HUAWEICLOUD_SDK_SK", "test-sk")
+        monkeypatch.setenv("KB_SIGN_MODE", "sdk")
+        svc = KnowledgeBaseHttpService(region_name="cn-southwest-2")
+        assert svc._sign_mode == "sdk"
+        assert svc._v11_signer is None
+        svc.close()
