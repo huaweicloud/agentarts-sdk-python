@@ -13,11 +13,36 @@ AgentArts Memory（华为云）的 MCP 服务器，TypeScript 实现，**运行�
 
 | Tool | 参数 | 说明 |
 | --- | --- | --- |
-| `search_memories` | `query`, `strategy_type`, `top_k=5`, `min_score=0.7`, `start_time`, `end_time` | 语义检索云端记忆，可按记忆类型和时间范围（Unix 毫秒）过滤；可选参数未传时不进请求体。`strategy_type` 支持：`semantic` / `episodic` / `user_preference` / `summary` / `procedural`（非法值会被后端拒绝：`Malformed request body`） |
+| `search_memories` | `query`, `strategy_type`, `memory_type`, `top_k=5`, `min_score=0.7`, `start_time`, `end_time` | 语义检索云端记忆，可按策略、记忆子类型和时间范围（Unix 毫秒）过滤；可选参数未传时不进请求体。`strategy_type` 支持：`semantic` / `episodic` / `user_preference` / `summary` / `procedural`（非法值会被后端拒绝：`Malformed request body`） |
 
 `user_id` 不作为工具参数（模型不应控制身份），由服务端从环境变量解析（见下表）。
 `rerank`（搜索结果重排序）同样不暴露给模型：后端默认开启，本服务**默认关闭**，
 运维通过 `AGENTARTS_MEMORY_RERANK` 开启。
+`scope` 不作为工具参数，项目范围完全由服务端环境变量控制：配置 `AGENTARTS_MEMORY_PROJECT_ID`
+为项目 ID 时搜索该项目，设置为 `"*"` 时搜索所有项目，未配置时省略 `scope`。`strategy_type=user_preference`
+或 `procedural` 时始终省略 `scope`，避免项目范围过滤影响用户偏好和编程记忆召回；其他搜索仍使用配置的项目范围。
+携带 `scope` 时，其中包含 `project_id` 和 `actor_id`；`actor_id` 与请求体顶层字段使用同一个服务端解析结果。
+
+### 编程记忆：procedural 与 memory_type
+
+编程场景使用 `strategy_type="procedural"`，并通过可选的 `memory_type` 区分子类型：
+
+- `observation`：类似 Claude-mem 的具体编程会话观察记录，包括完成的工作、涉及的文件或命令、错误与调查发现、修复结果、设计决策及依据；回答“之前做了什么、发现了什么、为何这样决策”。
+- `experience`：从证据中提炼的可复用工程方法、诊断路径、失败教训和适用边界；回答“类似问题应该如何处理、验证或避免重复踩坑”。
+
+`memory_type` 仅在 `strategy_type="procedural"` 时发送，其他策略或未指定策略时会忽略该字段。
+两种子类型都可能有用或无法判断时，省略 `memory_type`，不要传空字符串或 `"all"`。建议每次只检索一个具体问题；
+结果为空或偏离主题时，放宽查询并省略不确定的子类型和时间过滤。无结果只表示当前查询及过滤条件没有匹配项，
+不证明不存在相关记忆。返回内容属于历史上下文，应结合当前代码和证据验证适用性。
+
+```json
+{"query":"认证模块之前修复了什么","strategy_type":"procedural","memory_type":"observation"}
+{"query":"如何避免测试之间的状态污染","strategy_type":"procedural","memory_type":"experience"}
+{"query":"锁文件相关的处理经验和技术事实","strategy_type":"procedural"}
+```
+
+返回项保留 `content` / `score` / `type`，并额外提供 `strategy_type` / `memory_type`，便于区分子类型。
+`procedural` 搜索不携带项目 `scope`。
 
 ## 快速开始
 
@@ -38,6 +63,7 @@ node dist/index.mjs        # stdio transport，进程由 MCP 宿主拉起
 | `AGENTARTS_MEMORY_SPACE_ID` | ✅ | Space ID | — |
 | `HUAWEICLOUD_SDK_REGION` | | 区域（也认 `HUAWEICLOUD_REGION` / `OS_REGION_NAME`） | `cn-southwest-2` |
 | `AGENTARTS_MEMORY_DATA_ENDPOINT` | | 数据面地址覆盖 | `https://memory.{region}.huaweicloud-agentarts.com` |
+| `AGENTARTS_MEMORY_PROJECT_ID` | | 项目范围：项目 ID 表示当前项目，`"*"` 表示所有项目；`user_preference` / `procedural` 搜索时省略 | 未设置时不传 `scope` |
 | `AGENTARTS_MEMORY_USER_ID` | ⚠️ | 记忆 actor_id，**必须与写入侧一致**，否则检索静默返回空 | 按平台推断：`cc-user` / `codex-user` / `opencode-user` / `__default__` |
 | `AGENTARTS_MEMORY_RERANK` | | 搜索结果重排序（SDK 0.1.9 后端默认开启，本服务默认**关闭**） | `false`；设 `1` / `true` 开启 |
 | `AGENTARTS_MEMORY_PLATFORM` | | 平台标识 | 自动探测（`*_PLUGIN_ROOT` 环境变量） |
@@ -130,7 +156,7 @@ npm test
 
 | 操作 | 接口 | 请求体 |
 | --- | --- | --- |
-| 语义检索 | `POST /v1/core/spaces/{space_id}/memories/search` | `{query, strategy_type?, top_k, min_score, actor_id, start_time?, end_time?, rerank}`（可选字段未设时省略；`rerank` 由服务端环境变量控制，非工具参数）→ `{records: [{record, score}]}` |
+| 语义检索 | `POST /v1/core/spaces/{space_id}/memories/search` | `{query, strategy_type?, memory_type?, scope?: {project_id, actor_id}, top_k, min_score, actor_id, start_time?, end_time?, rerank}`（可选字段未设时省略；`scope` 由 `AGENTARTS_MEMORY_PROJECT_ID` 和服务端解析的 `actor_id` 组成（`user_preference` / `procedural` 搜索时省略；嵌套与顶层 `actor_id` 始终一致），`rerank` 由 `AGENTARTS_MEMORY_RERANK` 控制且非工具参数）→ `{records: [{record, score}]}` |
 
 错误处理：接口失败时工具返回 `{"error": "...", "results": [], "total": 0}` 而非抛协议错误，
 模型可以看到错误文本。

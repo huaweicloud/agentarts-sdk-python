@@ -6,12 +6,14 @@
 // hooks/plugins, so this server needs no session management.
 
 import { DEFAULT_MIN_SCORE, DEFAULT_TOP_K } from "./config.js";
-import { MemoryDataPlane, SearchRecord, SearchRequestBody } from "./api.js";
+import { MemoryDataPlane, SearchRecord, SearchRequestBody, SearchScope } from "./api.js";
 
 export interface SearchItem {
   content: string;
   score: number;
   type: string;
+  strategy_type: string;
+  memory_type: string;
 }
 
 // ── normalization helpers (parity with the Python client) ──
@@ -32,17 +34,21 @@ function extractContent(record: unknown): string {
   return String(record);
 }
 
-function extractType(record: unknown): string {
+function extractField(record: unknown, keys: string[]): string {
   if (typeof record === "object" && record !== null) {
     const r = record as Record<string, unknown>;
-    for (const key of ["strategy_type", "memory_type", "type", "strategy"]) {
+    for (const key of keys) {
       const val = r[key];
       if (val) return String(val);
     }
     const inner = r["record"];
-    if (typeof inner === "object" && inner !== null) return extractType(inner);
+    if (typeof inner === "object" && inner !== null) return extractField(inner, keys);
   }
   return "";
+}
+
+function extractType(record: unknown): string {
+  return extractField(record, ["strategy_type", "memory_type", "type", "strategy"]);
 }
 
 function normalizeSearchResults(resp: { records?: SearchRecord[]; results?: SearchRecord[] }): SearchItem[] {
@@ -54,6 +60,8 @@ function normalizeSearchResults(resp: { records?: SearchRecord[]; results?: Sear
       content: extractContent(record),
       score: typeof rec.score === "number" ? rec.score : 0,
       type: extractType(record),
+      strategy_type: extractField(record, ["strategy_type", "strategy"]),
+      memory_type: extractField(record, ["memory_type"]),
     };
   });
 }
@@ -65,6 +73,8 @@ export interface SearchOptions {
    *  AGENTARTS_MEMORY_RERANK (default off) — same flow as userId. */
   rerank?: boolean;
   strategy_type?: string;
+  memory_type?: string;
+  scope?: SearchScope;
   top_k?: number;
   min_score?: number;
   start_time?: number;
@@ -86,6 +96,10 @@ export class MemoryClient {
       rerank: opts.rerank ?? false,
     };
     if (opts.strategy_type !== undefined) body.strategy_type = opts.strategy_type;
+    if (opts.strategy_type === "procedural" && opts.memory_type !== undefined) {
+      body.memory_type = opts.memory_type;
+    }
+    if (opts.scope !== undefined) body.scope = opts.scope;
     if (opts.start_time !== undefined) body.start_time = opts.start_time;
     if (opts.end_time !== undefined) body.end_time = opts.end_time;
     const resp = await this.api.searchMemories(body);

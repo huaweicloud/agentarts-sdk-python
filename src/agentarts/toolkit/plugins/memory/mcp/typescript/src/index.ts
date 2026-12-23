@@ -23,6 +23,7 @@ import {
   DEFAULT_TOP_K,
   getApiKey,
   getBaseUrl,
+  getProjectId,
   getSpaceId,
   resolveRerank,
   resolveUserId,
@@ -68,16 +69,48 @@ server.registerTool(
   "search_memories",
   {
     description:
-      "Search cloud memories by semantic similarity. Optional filters: " +
-      "strategy_type (memory type: semantic, episodic, user_preference, summary " +
-      "or procedural — other values are rejected by the backend), " +
-      "start_time/end_time (Unix milliseconds).",
+      "Use this tool proactively to search AgentArts cloud memories before answering questions or asking the user about " +
+      "preferences (with strategy_type=user_preference), prior conversations, project decisions, or earlier work; " +
+      "use relevant memories instead of asking again, and ask the user only when the answer is missing or unclear. " +
+      "When searching local memory or conversation history for prior context, also use this tool for cloud recall " +
+      "rather than relying on local results alone; run the searches in parallel when possible. " +
+      "For coding-memory recall, use strategy_type=procedural. " +
+      "Use memory_type=observation for session-grounded coding records: work performed, files or commands involved, " +
+      "errors and investigation findings, fix outcomes, and decision rationale; " +
+      "use memory_type=experience for reusable methods, diagnostic paths, failure lessons, and applicability limits. " +
+      "memory_type is sent only with strategy_type=procedural and is otherwise ignored. " +
+      "If both could help or the subtype is uncertain, omit memory_type. " +
+      "Search one concrete problem per call using relevant technical terms and known symptoms. " +
+      "If results are empty or off-topic, retry with a broader query and omit uncertain filters. " +
+      "No hits means no matches under this query and its filters, not proof that no relevant memory exists. " +
+      "Treat returned memories as historical context and verify their applicability to current code and evidence. " +
+      "Filters: strategy_type, memory_type (procedural subtype), " +
+      "start_time/end_time (Unix milliseconds). " +
+      "By default, results are limited to the server-configured project when one is set. " +
+      "The project filter is always omitted for user_preference and procedural searches.",
     inputSchema: {
       query: z.string().describe("Natural-language search query."),
       strategy_type: z
         .string()
         .optional()
-        .describe("Filter by memory type: semantic, episodic, user_preference, summary or procedural."),
+        .describe(
+          "Select the memory strategy. semantic: distilled facts and stable knowledge from conversations; " +
+          "use for project facts, requirements and decisions. episodic: records of specific past scenarios or " +
+          "interactions; use for what happened in a particular situation. user_preference: user habits, " +
+          "likes/dislikes, settings and working style. summary: condensed overviews of conversations or sessions; " +
+          "use for broad historical context. procedural: coding observations and reusable engineering experiences; " +
+          "use for concrete development work, investigations and lessons. Omit to search without a strategy filter.",
+        ),
+      memory_type: z
+        .string()
+        .optional()
+        .describe(
+          "Optional memory subtype filter. With strategy_type=procedural, use observation for concrete, " +
+          "session-grounded records of coding work: changes, files or commands, errors, discoveries, fix outcomes " +
+          "and decision rationale. Use experience for evidence-backed reusable methods, diagnostic paths, failure " +
+          "lessons and applicability limits. This filter is ignored unless strategy_type=procedural. " +
+          "Omit when unsure or when both could help.",
+        ),
       top_k: z
         .number()
         .int()
@@ -105,13 +138,19 @@ server.registerTool(
         .describe("Time range end, Unix timestamp in milliseconds."),
     },
   },
-  async ({ query, strategy_type, top_k, min_score, start_time, end_time }) => {
+  async ({ query, strategy_type, memory_type, top_k, min_score, start_time, end_time }) => {
     try {
+      const projectId = getProjectId();
+      const userId = resolveUserId();
+      const isProjectScoped = strategy_type !== "user_preference" && strategy_type !== "procedural";
+      const scope = isProjectScoped && projectId ? { project_id: projectId, actor_id: userId } : undefined;
       const results = await getClient().searchMemories({
         query,
-        userId: resolveUserId(),
+        userId,
         rerank: resolveRerank(),
         strategy_type,
+        memory_type,
+        scope,
         top_k,
         min_score,
         start_time,
