@@ -231,7 +231,8 @@ class AsyncMemoryClient:
             *,
             timestamp: int | None = None,
             idempotency_key: str | None = None,
-            is_force_extract: bool = False
+            is_force_extract: bool = False,
+            custom_extract_prompt: str | None = None
     ) -> MessageBatchResponse:
         """Add messages - identical to sync version."""
         message_requests = []
@@ -248,7 +249,8 @@ class AsyncMemoryClient:
             message_requests,
             timestamp=timestamp,
             idempotency_key=idempotency_key,
-            is_force_extract=is_force_extract
+            is_force_extract=is_force_extract,
+            custom_extract_prompt=custom_extract_prompt,
         )
 
     async def list_messages(
