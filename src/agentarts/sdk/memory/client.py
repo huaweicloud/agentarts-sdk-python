@@ -458,7 +458,8 @@ class MemoryClient:
             id: str | None = None,
             actor_id: str | None = None,
             assistant_id: str | None = None,
-            meta: dict[str, Any] | None = None
+            meta: dict[str, Any] | None = None,
+            scope: dict[str, str] | None = None,
     ) -> SessionInfo:
         """
         Create Memory Session.
@@ -473,27 +474,31 @@ class MemoryClient:
             assistant_id: Assistant ID, optional. Identifies service endpoint or
                 assistant in session
             meta: Metadata, optional. For storing extra session information
+            scope: Isolation scope key-value mapping, optional (e.g.
+                ``{"project_id": "p1", "actor_id": "user-456"}``)
 
         Returns:
-            SessionInfo: Created session information, containing session_id field
+            SessionInfo: Created session information, containing id and scope fields
 
         Examples:
             >>> # Basic usage
             >>> session = client.create_memory_session(space_id="space-123")
             >>> print(f"Session ID: {session.id}")
 
-            >>> # With participant information
+            >>> # With participant and scope information
             >>> session = client.create_memory_session(
             ...     space_id="space-123",
             ...     actor_id="user-456",
-            ...     assistant_id="assistant-789"
+            ...     assistant_id="assistant-789",
+            ...     scope={"project_id": "p1"},
             ... )
         """
         session_request = SessionCreateRequest(
             id=id,
             actor_id=actor_id,
             assistant_id=assistant_id,
-            meta=meta
+            meta=meta,
+            scope=scope,
         )
 
         return self._data_plane.create_memory_session(space_id, session_request)

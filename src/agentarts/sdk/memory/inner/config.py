@@ -123,6 +123,7 @@ class MemorySearchFilter:
     min_score: float | None = None
     only_actived: bool = False
     rerank: bool = True
+    scope: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to API request body format, set default values."""
@@ -149,6 +150,7 @@ class MemoryListFilter:
     end_time: int | None = None
     sort_by: Literal["created_at", "updated_at"] | None = None
     sort_order: Literal["asc", "desc"] | None = None
+    scope: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to API dictionary format, set default values."""
@@ -302,10 +304,11 @@ class SessionCreateRequest:
     actor_id: str | None = None
     assistant_id: str | None = None
     meta: dict[str, Any] | None = None
+    scope: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary, skip None values."""
-        result = {}
+        result: dict[str, Any] = {}
         if self.id is not None:
             result["id"] = self.id
         if self.actor_id is not None:
@@ -314,6 +317,8 @@ class SessionCreateRequest:
             result["assistant_id"] = self.assistant_id
         if self.meta is not None:
             result["meta"] = self.meta
+        if self.scope is not None:
+            result["scope"] = self.scope
         return result
 
 
@@ -515,10 +520,11 @@ class MemorySearchRequest:
     memory_type: str | None = None
     start_time: int | None = None
     end_time: int | None = None
+    scope: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary, skip None values, use API default values."""
-        result = {}
+        result: dict[str, Any] = {}
 
         if self.query is not None and self.query != "":
             result["query"] = self.query
@@ -542,6 +548,8 @@ class MemorySearchRequest:
             result["start_time"] = self.start_time
         if self.end_time is not None:
             result["end_time"] = self.end_time
+        if self.scope is not None:
+            result["scope"] = self.scope
 
         if not result:
             result = {"top_k": 10, "min_score": 0.5}
@@ -719,6 +727,7 @@ class SessionInfo:
     meta: dict[str, Any] | None = None
     created_at: str | None = None
     updated_at: str | None = None
+    scope: dict[str, str] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SessionInfo":
@@ -730,7 +739,8 @@ class SessionInfo:
             assistant_id=data.get("assistant_id"),
             meta=data.get("meta"),
             created_at=data.get("created_at"),
-            updated_at=data.get("updated_at")
+            updated_at=data.get("updated_at"),
+            scope=data.get("scope"),
         )
 
 
@@ -833,6 +843,7 @@ class MemoryInfo:
     isolation_level: str = "actor"
     created_at: str | None = None
     updated_at: str | None = None
+    scope: dict[str, str] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MemoryInfo":
@@ -849,7 +860,8 @@ class MemoryInfo:
             memory_type=data.get("memory_type", "memory"),
             isolation_level=data.get("isolation_level", "actor"),
             created_at=data.get("created_at"),
-            updated_at=data.get("updated_at")
+            updated_at=data.get("updated_at"),
+            scope=data.get("scope"),
         )
 
 
