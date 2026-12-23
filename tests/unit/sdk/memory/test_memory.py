@@ -385,3 +385,196 @@ class TestMemorySearchFilter:
             )
 
         assert mock_search.call_args.args[1]["rerank"] is False
+
+
+class TestAccessPlaneScope:
+    """Tests for access-plane scope capabilities (Session & Memory)."""
+
+    def test_session_create_request_scope_serialization(self):
+        from agentarts.sdk.memory import SessionCreateRequest
+
+        req_without_scope = SessionCreateRequest(actor_id="user-1")
+        assert "scope" not in req_without_scope.to_dict()
+
+        req_with_scope = SessionCreateRequest(
+            actor_id="user-1",
+            scope={"project_id": "p1", "actor_id": "user-1"},
+        )
+        assert req_with_scope.to_dict()["scope"] == {"project_id": "p1", "actor_id": "user-1"}
+
+    def test_session_info_and_list_response_parse_scope(self):
+        from agentarts.sdk.memory import SessionInfo, SessionListResponse
+
+        info = SessionInfo.from_dict(
+            {
+                "id": "s-1",
+                "space_id": "space-1",
+                "actor_id": "user-1",
+                "scope": {"project_id": "p1"},
+            }
+        )
+        assert info.scope == {"project_id": "p1"}
+
+        info_no_scope = SessionInfo.from_dict({"id": "s-2", "space_id": "space-1"})
+        assert info_no_scope.scope is None
+
+        list_resp = SessionListResponse.from_dict(
+            {
+                "items": [
+                    {"id": "s-1", "space_id": "space-1", "scope": {"project_id": "p1"}},
+                    {"id": "s-2", "space_id": "space-1"},
+                ],
+                "total": 2,
+                "limit": 20,
+                "offset": 0,
+            }
+        )
+        assert list_resp.items[0].scope == {"project_id": "p1"}
+        assert list_resp.items[1].scope is None
+
+    def test_client_create_memory_session_with_scope(self):
+        from agentarts.sdk import MemoryClient
+
+        client = MemoryClient(region_name="cn-north-4", api_key="test-api-key")
+        with patch.object(
+            client._data_plane.client,
+            "create_session",
+            return_value={
+                "id": "s-123",
+                "space_id": "space-123",
+                "actor_id": "user-1",
+                "scope": {"project_id": "p1"},
+            },
+        ) as mock_create:
+            session_info = client.create_memory_session(
+                space_id="space-123",
+                actor_id="user-1",
+                scope={"project_id": "p1"},
+            )
+
+        mock_create.assert_called_once_with(
+            "space-123",
+            {"actor_id": "user-1", "scope": {"project_id": "p1"}},
+        )
+        assert session_info.id == "s-123"
+        assert session_info.scope == {"project_id": "p1"}
+
+    def test_memory_session_with_scope(self):
+        from agentarts.sdk.memory import MemorySession, SessionInfo
+
+        with patch(
+            "agentarts.sdk.memory.session._DataPlane.create_memory_session",
+            return_value=SessionInfo(
+                id="s-scoped",
+                space_id="space-123",
+                actor_id="user-1",
+                scope={"project_id": "p1"},
+            ),
+        ) as mock_create_session:
+            session = MemorySession.of(
+                space_id="space-123",
+                actor_id="user-1",
+                api_key="test-key",
+                scope={"project_id": "p1"},
+            )
+
+        assert session.scope == {"project_id": "p1"}
+        req = mock_create_session.call_args.args[1]
+        assert req.scope == {"project_id": "p1"}
+
+    def test_search_memories_with_scope_and_wildcard(self):
+        from agentarts.sdk import MemoryClient
+        from agentarts.sdk.memory import MemorySearchFilter
+
+        no_scope_filter = MemorySearchFilter(query="SSO")
+        assert "scope" not in no_scope_filter.to_dict()
+
+        wildcard_filter = MemorySearchFilter(
+            query="SSO",
+            scope={"project_id": "p1", "actor_id": "*"},
+        )
+        assert wildcard_filter.to_dict()["scope"] == {"project_id": "p1", "actor_id": "*"}
+
+        client = MemoryClient(region_name="cn-north-4", api_key="test-api-key")
+        with patch.object(
+            client._data_plane.client,
+            "search_memories",
+            return_value={
+                "records": [
+                    {
+                        "record": {
+                            "id": "mem-1",
+                            "content": "SSO enabled",
+                            "scope": {"project_id": "p1", "actor_id": "u1"},
+                        },
+                        "score": 0.91,
+                    }
+                ],
+                "total": 1,
+            },
+        ) as mock_search:
+            resp = client.search_memories("space-123", filters=wildcard_filter)
+
+        assert mock_search.call_args.args[1]["scope"] == {"project_id": "p1", "actor_id": "*"}
+        assert resp.results[0]["record"]["scope"] == {"project_id": "p1", "actor_id": "u1"}
+
+    def test_list_memories_encodes_scope_as_json_query_param(self):
+        import pytest
+        import requests
+
+        from agentarts.sdk import MemoryClient
+        from agentarts.sdk.memory import MemoryListFilter
+        from agentarts.sdk.service.memory_service import MemoryHttpService
+
+        client = MemoryClient(region_name="cn-north-4", api_key="test-api-key")
+        with patch.object(
+            client._data_plane.client,
+            "_make_request",
+            return_value={
+                "items": [
+                    {
+                        "id": "mem-1",
+                        "space_id": "space-123",
+                        "strategy_id": "str-1",
+                        "content": "Scoped item",
+                        "scope": {"project_id": "p-12345"},
+                    }
+                ],
+                "total": 1,
+                "limit": 10,
+                "offset": 0,
+            },
+        ) as mock_req:
+            resp = client.list_memories(
+                space_id="space-123",
+                limit=10,
+                offset=0,
+                filters=MemoryListFilter(
+                    scope={"project_id": "p-12345"},
+                ),
+            )
+
+        called_params = mock_req.call_args.kwargs["params"]
+        assert called_params["scope"] == '{"project_id":"p-12345"}'
+        assert resp.items[0].scope == {"project_id": "p-12345"}
+
+        # Verify requests URL-encodes the compact JSON string as expected by backend
+        prep = requests.Request(
+            "GET",
+            "https://example.com/v1/core/spaces/space-123/memories",
+            params={"scope": called_params["scope"]},
+        ).prepare()
+        assert "scope=%7B%22project_id%22%3A%22p-12345%22%7D" in prep.url
+
+        # Pre-serialized JSON string passthrough and invalid type handling
+        service = MemoryHttpService(
+            region_name="cn-north-4",
+            endpoint_type="data",
+            api_key="test-api-key",
+        )
+        with patch.object(service, "_make_request", return_value={"items": [], "total": 0}) as m:
+            service.list_memories("space-123", filters={"scope": '{"project_id":"p1"}'})
+            assert m.call_args.kwargs["params"]["scope"] == '{"project_id":"p1"}'
+
+        with pytest.raises(TypeError, match="scope filter must be a dict or JSON string"):
+            service.list_memories("space-123", filters={"scope": ["invalid"]})

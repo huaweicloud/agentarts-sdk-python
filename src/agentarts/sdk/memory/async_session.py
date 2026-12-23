@@ -62,7 +62,8 @@ class AsyncMemorySession:
             actor_id: str,
             session_id: str | None = None,
             region_name: str | None = None,
-            api_key: str | None = None
+            api_key: str | None = None,
+            scope: dict[str, str] | None = None,
     ):
         """
         Initialize AsyncMemorySession - identical parameters to MemorySession.
@@ -73,12 +74,14 @@ class AsyncMemorySession:
             session_id: Session ID, optional
             region_name: Huawei Cloud region name, optional
             api_key: API Key for data plane authentication, optional
+            scope: Isolation scope key-value mapping, optional
         """
         if region_name is None:
             region_name = "cn-southwest-2"
 
         self.space_id = space_id
         self.actor_id = actor_id
+        self.scope = scope
         self._region_name = region_name
 
         self._async_data_plane = _AsyncDataPlane(region_name=region_name, api_key=api_key)
@@ -92,9 +95,11 @@ class AsyncMemorySession:
             return
 
         if self._pending_session_id is None:
-            session_config = SessionCreateRequest(actor_id=self.actor_id)
+            session_config = SessionCreateRequest(actor_id=self.actor_id, scope=self.scope)
             session_info = await self._async_data_plane.create_memory_session(self.space_id, session_config)
             self.session_id = session_info.id
+            if session_info.scope is not None:
+                self.scope = session_info.scope
             if not self.session_id:
                 msg = f"Failed to create session: {session_info}"
                 raise ValueError(msg)
@@ -111,7 +116,8 @@ class AsyncMemorySession:
             actor_id: str,
             session_id: str | None = None,
             region_name: str | None = None,
-            api_key: str | None = None
+            api_key: str | None = None,
+            scope: dict[str, str] | None = None,
     ) -> "AsyncMemorySession":
         """Factory method: Create AsyncMemorySession - identical to sync version."""
         return cls(
@@ -119,7 +125,8 @@ class AsyncMemorySession:
             actor_id=actor_id,
             session_id=session_id,
             region_name=region_name,
-            api_key=api_key
+            api_key=api_key,
+            scope=scope,
         )
 
     def __repr__(self) -> str:

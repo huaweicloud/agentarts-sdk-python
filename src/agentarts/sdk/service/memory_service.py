@@ -4,6 +4,7 @@ This module provides a service class for interacting with Huawei Cloud's Memory 
 using requests and HTTP authentication.
 """
 
+import json
 import logging
 import os
 from abc import ABC, abstractmethod
@@ -689,7 +690,7 @@ class MemoryHttpService:
         Returns:
             List of memories
         """
-        params = {}
+        params: dict[str, Any] = {}
         if limit is not None:
             params["limit"] = limit
         if offset is not None:
@@ -709,6 +710,18 @@ class MemoryHttpService:
             for filter_key, param_key in filter_mappings.items():
                 if filter_key in filters and filters[filter_key] is not None:
                     params[param_key] = filters[filter_key]
+
+            if "scope" in filters and filters["scope"] is not None:
+                scope_val = filters["scope"]
+                if isinstance(scope_val, dict):
+                    params["scope"] = json.dumps(
+                        scope_val, ensure_ascii=False, separators=(",", ":")
+                    )
+                elif isinstance(scope_val, str):
+                    params["scope"] = scope_val
+                else:
+                    msg = f"scope filter must be a dict or JSON string, got {type(scope_val).__name__}"
+                    raise TypeError(msg)
 
         return self._make_request(method="GET", path=f"/v1/core/spaces/{space_id}/memories", params=params,
                                   space_id=space_id)

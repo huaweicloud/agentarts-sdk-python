@@ -351,7 +351,8 @@ create_memory_session(
     space_id: str,
     actor_id: str = None,
     assistant_id: str = None,
-    meta: Dict = None
+    meta: Dict = None,
+    scope: Dict[str, str] = None
 ) -> SessionInfo
 ```
 
@@ -363,6 +364,7 @@ create_memory_session(
 | actor_id | str | 否 | None | 参与者 ID |
 | assistant_id | str | 否 | None | 助手 ID |
 | meta | Dict | 否 | None | 元数据 |
+| scope | Dict[str, str] | 否 | None | 隔离维度键值对（如 `{"project_id": "p1"}`） |
 
 **返回值**：`SessionInfo` 对象
 
@@ -457,6 +459,7 @@ search_memories(
 | strategy_type | str | 否 | None | 策略类型过滤 |
 | actor_id | str | 否 | None | 参与者 ID 过滤 |
 | session_id | str | 否 | None | 会话 ID 过滤 |
+| scope | Dict[str, str] | 否 | None | 按隔离维度过滤，键集合须与记录的 `scope_keys` 完全相等，值为 `"*"` 表示该维度不限具体值 |
 | top_k | int | 否 | 10 | 返回前 K 个结果 |
 | min_score | float | 否 | 0.5 | 最小相关性分数（0-1） |
 | only_actived | bool | 否 | False | 是否仅返回当前活跃的记忆；False 返回搜索到的全量记忆 |
@@ -474,6 +477,19 @@ list_memories(
     filters: MemoryListFilter = None
 ) -> MemoryListResponse
 ```
+
+**MemoryListFilter 参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|------|--------|------|
+| strategy_type | str | 否 | None | 策略类型过滤 |
+| strategy_id | str | 否 | None | 策略实例 ID 过滤 |
+| actor_id | str | 否 | None | 参与者 ID 过滤 |
+| assistant_id | str | 否 | None | 助手 ID 过滤 |
+| session_id | str | 否 | None | 会话 ID 过滤 |
+| scope | Dict[str, str] | 否 | None | 按隔离维度过滤（SDK 自动编码为 JSON 查询字符串，支持 `"*"` 通配具体维度值） |
+| start_time | int | 否 | None | 起始毫秒时间戳（包含） |
+| end_time | int | 否 | None | 结束毫秒时间戳（包含） |
 
 ##### get_memory
 
@@ -501,7 +517,8 @@ MemorySession(
     actor_id: str,
     session_id: str = None,
     region_name: str = None,
-    api_key: str = None
+    api_key: str = None,
+    scope: Dict[str, str] = None
 )
 ```
 
@@ -514,6 +531,7 @@ MemorySession(
 | session_id | str | 否 | None | Session ID，不提供时自动创建 |
 | region_name | str | 否 | None | 区域名称 |
 | api_key | str | 否 | None | 数据面 API 密钥 |
+| scope | Dict[str, str] | 否 | None | 自动创建 Session 时绑定的隔离维度取值 |
 
 #### 方法列表
 
@@ -551,6 +569,7 @@ Session 模式下的方法与 Client 模式类似，但自动使用绑定的 spa
 | space_id | str | Space ID |
 | actor_id | str | 参与者 ID |
 | assistant_id | str | 助手 ID |
+| scope | Dict[str, str] | 该会话绑定的隔离维度取值 |
 | created_at | int | 创建时间戳 |
 
 ### MemoryInfo
@@ -561,6 +580,7 @@ Session 模式下的方法与 Client 模式类似，但自动使用绑定的 spa
 | space_id | str | Space ID |
 | content | str | 记忆内容 |
 | strategy_type | str | 策略类型 |
+| scope | Dict[str, str] | 该记忆记录的各隔离维度取值 |
 | created_at | int | 创建时间戳 |
 
 ### MessageInfo
