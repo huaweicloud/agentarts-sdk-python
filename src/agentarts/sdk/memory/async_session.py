@@ -6,6 +6,7 @@ Async version of MemorySession for non-blocking operations.
 All request parameters and response handling identical to MemorySession.
 """
 
+import asyncio
 import logging
 
 from .inner.config import (
@@ -51,6 +52,7 @@ class AsyncMemorySession:
     Async Memory session wrapper class - Non-blocking version of MemorySession.
 
     All request parameters identical to MemorySession.
+    Concurrent first calls on the same instance share one session on the same event loop.
 
     Usage:
         1. Specify space_id and actor_id when creating AsyncMemorySession, automatically creates a new Session
@@ -87,6 +89,7 @@ class AsyncMemorySession:
 
         self._async_data_plane = _AsyncDataPlane(region_name=region_name, api_key=api_key)
 
+        self._init_lock = asyncio.Lock()
         self._initialized = False
         self._pending_session_id = session_id
 
@@ -95,6 +98,12 @@ class AsyncMemorySession:
         if self._initialized:
             return
 
+        async with self._init_lock:
+            # Another caller may have initialized the session while we waited.
+            if not self._initialized:
+                await self._initialize()
+
+    async def _initialize(self) -> None:
         if self._pending_session_id is None:
             session_config = SessionCreateRequest(actor_id=self.actor_id, scope=self.scope)
             session_info = await self._async_data_plane.create_memory_session(self.space_id, session_config)
