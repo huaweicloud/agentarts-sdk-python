@@ -46,15 +46,15 @@ export HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY="your-api-key"
 
 ```python
 # 在 start_session 中传递
-client.start_session(
+codeInterpreterClient.start_session(
     code_interpreter_name="my-code-interpreter",
     session_name="my-session",
     api_key="your-api-key"
 )
 
 # 在 code_session 中传递
-with code_session("cn-southwest-2", "my-code-interpreter", api_key="your-api-key") as client:
-    client.execute_code("print('Hello')")
+with code_session("cn-southwest-2", "my-code-interpreter", api_key="your-api-key") as codeInterpreterClient:
+    codeInterpreterClient.execute_code("print('Hello')")
 ```
 
 **注意**：如果代码解释器创建时使用了 `auth_type="IAM"`，则会话方法将自动使用 IAM 认证，无需传递 `api_key` 参数。
@@ -70,7 +70,7 @@ CodeInterpreter 数据面端点可以通过以下方式配置（按优先级排�
 
 2. **初始化参数**：
    ```python
-   client = CodeInterpreter(
+   codeInterpreterClient = CodeInterpreter(
        region="cn-southwest-2",
        data_endpoint="https://your-data-endpoint"
    )
@@ -90,23 +90,23 @@ CodeInterpreter 数据面端点可以通过以下方式配置（按优先级排�
 from agentarts.sdk.tools import code_session
 
 # 使用环境变量中的 API Key
-with code_session("cn-southwest-2", "my-code-interpreter-name") as client:
+with code_session("cn-southwest-2", "my-code-interpreter-name") as codeInterpreterClient:
     # 执行代码
-    result = client.execute_code("print('Hello, World!')")
+    result = codeInterpreterClient.execute_code("print('Hello, World!')")
     print(result)
     
     # 执行命令
-    result = client.execute_command("ls -la")
+    result = codeInterpreterClient.execute_command("ls -la")
     
     # 上传文件
-    client.upload_file("/home/user/data.csv", "col1,col2\n1,2\n3,4")
+    codeInterpreterClient.upload_file("/home/user/data.csv", "col1,col2\n1,2\n3,4")
     
     # 下载文件
-    content = client.download_file("/home/user/output.txt")
+    content = codeInterpreterClient.download_file("/home/user/output.txt")
 
 # 传入 API Key
-with code_session("cn-southwest-2", "my-code-interpreter-name", api_key="your-api-key") as client:
-    result = client.execute_code("import pandas as pd; print(pd.__version__)")
+with code_session("cn-southwest-2", "my-code-interpreter-name", api_key="your-api-key") as codeInterpreterClient:
+    result = codeInterpreterClient.execute_code("import pandas as pd; print(pd.__version__)")
 ```
 
 ### 手动管理会话
@@ -117,26 +117,141 @@ with code_session("cn-southwest-2", "my-code-interpreter-name", api_key="your-ap
 from agentarts.sdk.tools import CodeInterpreter
 
 # 创建客户端
-client = CodeInterpreter(region="cn-southwest-2")
+codeInterpreterClient = CodeInterpreter(region="cn-southwest-2")
 
 # 启动会话
-session_id = client.start_session(
+session_id = codeInterpreterClient.start_session(
     code_interpreter_name="my-code-interpreter-name",
     session_name="my-session",
     api_key="your-api-key"  # 可选，不传则从环境变量读取
 )
 
 # 执行操作
-result = client.execute_code("print('Hello')")
+result = codeInterpreterClient.execute_code("print('Hello')")
 
 # 停止会话
-client.stop_session()  # 可选
+codeInterpreterClient.stop_session()  # 可选
 ```
+
+---
+
+## 管理面方法调用
+
+> **须知**
+>
+> 为与华为云SDK保持同步更新，管理面方法的调用方式发生变更，需使用请求类构造参数，调用后返回对应的响应类。原有调用方式暂时保留，后续不再更新，计划下线，建议您尽快完成切换。
+
+**表1** 管理面方法对照
+
+| 存量方法（暂时保留） | 新方法 | 说明 |
+| --- | --- | --- |
+| create_code_interpreter | **create_core_code_interpreter** | 创建代码解释器 |
+| list_code_interpreters | **list_core_code_interpreters** | 查询代码解释器列表 |
+| get_code_interpreter | **show_core_code_interpreter** | 获取代码解释器详情 |
+| update_code_interpreter | **update_core_code_interpreter** | 更新代码解释器 |
+| delete_code_interpreter | **delete_core_code_interpreter** | 删除代码解释器 |
+
+**表2** 管理面方法请求与响应类
+
+| 新方法 | 请求类 | 响应类 | 参数说明 |
+| --- | --- | --- | --- |
+| create_core_code_interpreter | CreateCoreCodeInterpreterRequest | CreateCoreCodeInterpreterResponse | [创建代码解释器](https://support.huaweicloud.com/api-agentarts/CreateCoreCodeInterpreter.html) |
+| list_core_code_interpreters | ListCoreCodeInterpretersRequest | ListCoreCodeInterpretersResponse | [查询代码解释器列表](https://support.huaweicloud.com/api-agentarts/ListCoreCodeInterpreters.html) |
+| show_core_code_interpreter | ShowCoreCodeInterpreterRequest | ShowCoreCodeInterpreterResponse | [查询代码解释器详情](https://support.huaweicloud.com/api-agentarts/ShowCoreCodeInterpreter.html) |
+| update_core_code_interpreter | UpdateCoreCodeInterpreterRequest | UpdateCoreCodeInterpreterResponse | [更新代码解释器](https://support.huaweicloud.com/api-agentarts/UpdateCoreCodeInterpreter.html) |
+| delete_core_code_interpreter | DeleteCoreCodeInterpreterRequest | DeleteCoreCodeInterpreterResponse | [删除代码解释器](https://support.huaweicloud.com/api-agentarts/DeleteCoreCodeInterpreter.html) |
+
+请求类与响应类的字段说明、是否必选、取值范围，请参见上表“参数说明”列的API参考链接。
+
+新方法通过`ControlPlaneClient`获取客户端后调用，区域与访问密钥的配置方式与原有方式一致。
+
+**创建代码解释器**
+
+```python
+from agentarts.sdk.service import ControlPlaneClient
+from huaweicloudsdkagentarts.v1 import (
+    CreateCoreCodeInterpreterRequest,
+    CreateCoreCodeInterpreterRequestBody,
+)
+
+cp = ControlPlaneClient("cn-southwest-2")
+resp = cp.sync_client.create_core_code_interpreter(
+    CreateCoreCodeInterpreterRequest(
+        body=CreateCoreCodeInterpreterRequestBody(
+            name="your_code_interpreter_name",
+            auth_type="API_KEY",
+            api_key_name="your_api_key_name",
+        )
+    )
+)
+print(resp.id, resp.access_endpoint)
+```
+
+> **与存量创建行为的差异**：存量`create_code_interpreter`默认`auth_type="API_KEY"`，API_KEY 时必须提供`api_key_name`；生成接口没有隐式默认。上面的创建示例（显式 API_KEY + api_key_name）即等价写法。存量还会做名称格式与 API_KEY/api_key_name 的客户端校验，新接口不再校验，请按API参考填写。存量列表默认`limit=10`、`offset=0`，上方列表示例与之一致。
+
+**查询代码解释器列表**
+
+```python
+from huaweicloudsdkagentarts.v1 import ListCoreCodeInterpretersRequest
+
+resp = cp.sync_client.list_core_code_interpreters(
+    ListCoreCodeInterpretersRequest(limit=10)
+)
+print(resp.total_count)
+for item in resp.items or []:
+    print(item.id, item.name)
+```
+
+**查询代码解释器详情**
+
+```python
+from huaweicloudsdkagentarts.v1 import ShowCoreCodeInterpreterRequest
+
+resp = cp.sync_client.show_core_code_interpreter(
+    ShowCoreCodeInterpreterRequest(code_interpreter_id="your_code_interpreter_id")
+)
+print(resp.status)
+```
+
+**更新代码解释器**
+
+更新请求体支持`observability`、`tags`、`root_ca_certificates`，其余配置在创建时确定。
+
+```python
+from huaweicloudsdkagentarts.v1 import (
+    UpdateCoreCodeInterpreterRequest,
+    UpdateCoreCodeInterpreterRequestBody,
+    CoreToolsTag,
+)
+
+resp = cp.sync_client.update_core_code_interpreter(
+    UpdateCoreCodeInterpreterRequest(
+        code_interpreter_id="your_code_interpreter_id",
+        body=UpdateCoreCodeInterpreterRequestBody(
+            tags=[CoreToolsTag(key="env", value="test")]
+        ),
+    )
+)
+```
+
+**删除代码解释器**
+
+```python
+from huaweicloudsdkagentarts.v1 import DeleteCoreCodeInterpreterRequest
+
+cp.sync_client.delete_core_code_interpreter(
+    DeleteCoreCodeInterpreterRequest(code_interpreter_id="your_code_interpreter_id")
+)
+```
+
+代码解释器会话的创建、调用、文件传输等数据面方法的调用方式不变，无需修改。
 
 ---
 
 ## 类名
 CodeInterpreter
+
+`CodeInterpreter` 严格定位为**数据面客户端**，仅用于会话、代码/命令执行与文件传输。管理面（代码解释器的创建、查询、更新、删除）统一使用 `ControlPlaneClient`，请参见[管理面方法调用](#管理面方法调用)。下文第1~5个为存量管理面方法，仅为兼容保留，后续下线；第6~17个为数据面方法，保持不变。
 
 ### 初始化
 
@@ -157,28 +272,28 @@ CodeInterpreter(region: Optional[str] = None, data_endpoint: Optional[str] = Non
 
 ```python
 # 使用环境变量配置（API Key 认证）
-client = CodeInterpreter(region="cn-southwest-2")
+codeInterpreterClient = CodeInterpreter(region="cn-southwest-2")
 
 # 通过参数指定数据面端点
-client = CodeInterpreter(
+codeInterpreterClient = CodeInterpreter(
     region="cn-southwest-2",
     data_endpoint="https://your-custom-endpoint.com"
 )
 
 # 使用 IAM 认证
-client = CodeInterpreter(
+codeInterpreterClient = CodeInterpreter(
     region="cn-southwest-2",
     auth_type="IAM"
 )
 
 # 禁用 SSL 证书验证（不推荐用于生产环境）
-client = CodeInterpreter(
+codeInterpreterClient = CodeInterpreter(
     region="cn-southwest-2",
     verify_ssl=False
 )
 
 # 使用自定义 CA 证书包
-client = CodeInterpreter(
+codeInterpreterClient = CodeInterpreter(
     region="cn-southwest-2",
     verify_ssl="/path/to/ca-bundle.crt"
 )
@@ -189,12 +304,19 @@ client = CodeInterpreter(
 - 管理Session生命周期
 
 ### 属性
-- control_plane_client: 控制面客户端
+- control_plane_client: 管理面客户端
 - data_plane_client: 数据面客户端
 
 ### 方法
 
+> **须知**
+>
+> 下文第1~5个方法为管理面方法，为与华为云SDK保持同步更新，其调用方式已变更，**这些方法后续不再更新，计划下线，建议您尽快完成切换**，新的调用方式请参见[管理面方法调用](#管理面方法调用)。第6~17个方法为数据面方法，调用方式不变，可继续使用。
+
 #### 1. 创建代码解释器
+
+> 存量方法，后续不再更新，计划下线。建议改用`create_core_code_interpreter`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `create_code_interpreter`
 
 **参数**
@@ -227,7 +349,7 @@ client = CodeInterpreter(
 **样例**
 ```python
 # 使用 API Key 认证创建代码解释器
-code_interpreter = client.create_code_interpreter(
+code_interpreter = codeInterpreterClient.create_code_interpreter(
     name="my-code-interpreter",
     auth_type="API_KEY",
     api_key_name="my-api-key-name"
@@ -235,13 +357,16 @@ code_interpreter = client.create_code_interpreter(
 code_interpreter_id = code_interpreter["id"]
 
 # 使用 IAM 认证创建代码解释器
-code_interpreter = client.create_code_interpreter(
+code_interpreter = codeInterpreterClient.create_code_interpreter(
     name="my-code-interpreter",
     auth_type="IAM"
 )
 ```
 
 #### 2. 查询代码解释器列表
+
+> 存量方法，后续不再更新，计划下线。建议改用`list_core_code_interpreters`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `list_code_interpreters`
 
 **参数**
@@ -260,7 +385,7 @@ code_interpreter = client.create_code_interpreter(
 
 **样例**
 ```python
-result = client.list_code_interpreters(
+result = codeInterpreterClient.list_code_interpreters(
     name="my-code-interpreter",
     sort_key="created_at",
     sort_dir="asc"
@@ -268,6 +393,9 @@ result = client.list_code_interpreters(
 ```
 
 #### 3. 更新代码解释器
+
+> 存量方法，后续不再更新，计划下线。建议改用`update_core_code_interpreter`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `update_code_interpreter`
 
 **参数**
@@ -293,7 +421,7 @@ result = client.list_code_interpreters(
 
 **样例**
 ```python
-result = client.update_code_interpreter(
+result = codeInterpreterClient.update_code_interpreter(
     code_interpreter_id="my-code-interpreter",
     observability=None,
     tags=[{"key": "env", "value": "dev"}]
@@ -301,6 +429,9 @@ result = client.update_code_interpreter(
 ```
 
 #### 4. 获取代码解释器详情
+
+> 存量方法，后续不再更新，计划下线。建议改用`show_core_code_interpreter`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `get_code_interpreter`
 
 **参数**
@@ -327,12 +458,15 @@ result = client.update_code_interpreter(
 
 **样例**
 ```python
-result = client.get_code_interpreter(
+result = codeInterpreterClient.get_code_interpreter(
     code_interpreter_id="my-code-interpreter-id"
 )
 ```
 
 #### 5. 删除代码解释器
+
+> 存量方法，后续不再更新，计划下线。建议改用`delete_core_code_interpreter`，请参见[管理面方法调用](#管理面方法调用)。
+
 **方法名** `delete_code_interpreter`
 
 **参数**
@@ -342,7 +476,7 @@ result = client.get_code_interpreter(
 
 **样例**
 ```python
-client.delete_code_interpreter(
+codeInterpreterClient.delete_code_interpreter(
     code_interpreter_id="my-code-interpreter-id"
 )
 ```
@@ -364,20 +498,20 @@ session_id (str): 会话ID
 **样例**
 ```python
 # 使用环境变量中的 API Key（代码解释器创建时使用 API_KEY 认证）
-session_id = client.start_session(
+session_id = codeInterpreterClient.start_session(
     code_interpreter_name="my-code-interpreter-name",
     session_name="my-session-name"
 )
 
 # 传入 API Key（代码解释器创建时使用 API_KEY 认证）
-session_id = client.start_session(
+session_id = codeInterpreterClient.start_session(
     code_interpreter_name="my-code-interpreter-name",
     session_name="my-session-name",
     api_key="your-api-key"
 )
 
 # 代码解释器创建时使用 IAM 认证，无需传入 api_key
-session_id = client.start_session(
+session_id = codeInterpreterClient.start_session(
     code_interpreter_name="my-code-interpreter-name",
     session_name="my-session-name"
 )
@@ -404,12 +538,12 @@ session_id = client.start_session(
 **样例**
 ```python
 # 使用环境变量中的 API Key（代码解释器创建时使用 API_KEY 认证）
-session_info = client.get_session(
+session_info = codeInterpreterClient.get_session(
     code_interpreter_name="my-code-interpreter-name"
 )
 
 # 代码解释器创建时使用 IAM 认证，无需传入 api_key
-session_info = client.get_session(
+session_info = codeInterpreterClient.get_session(
     code_interpreter_name="my-code-interpreter-name"
 )
 ```
@@ -428,13 +562,13 @@ bool: 没有活跃会话时返回True，否则返回False
 **样例**
 ```python
 # 使用环境变量中的 API Key（代码解释器创建时使用 API_KEY 认证）
-client.stop_session()
+codeInterpreterClient.stop_session()
 
 # 传入 API Key（代码解释器创建时使用 API_KEY 认证）
-client.stop_session(api_key="your-api-key")
+codeInterpreterClient.stop_session(api_key="your-api-key")
 
 # 代码解释器创建时使用 IAM 认证，无需传入 api_key
-client.stop_session()
+codeInterpreterClient.stop_session()
 ```
 
 #### 9. 调用代码解释器会话
@@ -453,7 +587,7 @@ result[Dict]: 包含调用结果的字典
 **样例**
 ```python
 # 使用环境变量中的 API Key（代码解释器创建时使用 API_KEY 认证）
-result = client.invoke(
+result = codeInterpreterClient.invoke(
     operate_type="execute_code",
     arguments={
         "clear_context": False,
@@ -463,7 +597,7 @@ result = client.invoke(
 )
 
 # 代码解释器创建时使用 IAM 认证，无需传入 api_key
-result = client.invoke(
+result = codeInterpreterClient.invoke(
     operate_type="execute_code",
     arguments={
         "clear_context": False,
@@ -489,14 +623,14 @@ result[Dict]: 包含stdout， stderr， exitcode信息的字典
 **样例**
 ```python
 # 执行Python代码
-result = client.execute_code('''
+result = codeInterpreterClient.execute_code('''
     import pandas as pd
     df = pd.DataFrame({'A': [1, 2, 3], 'B': [4, 5, 6]})
     print(df.describe())
 ''')
 
 # 清除上下文
-result = client.execute_code("x = 10", clear_context=True)
+result = codeInterpreterClient.execute_code("x = 10", clear_context=True)
 ```
 
 #### 11. 在代码解释器中执行命令
@@ -513,10 +647,10 @@ result[Dict]: 包含命令执行结果的字典
 **样例**
 ```python
 # 列出所有文件
-result = client.execute_command("ls -la")
+result = codeInterpreterClient.execute_command("ls -la")
 
 # 检查python版本
-result = client.execute_command("python --version")
+result = codeInterpreterClient.execute_command("python --version")
 ```
 
 #### 12. 上传文件到代码解释器
@@ -535,7 +669,7 @@ result[Dict]: 包含文件上传结果的字典
 **样例**
 ```python
 # 上传CSV文件
-result = client.upload_file(
+result = codeInterpreterClient.upload_file(
     path="/home/user/my-file.csv",
     content="date, revenue\n2026-01-01, 1000\n2026-01-02, 2000",
     description='Daily sales data with columns: date, revenue'
@@ -559,7 +693,7 @@ result[Dict]: 包含文件上传结果的字典
 **样例**
 ```python
 # 上传多个文件
-result = client.upload_files([
+result = codeInterpreterClient.upload_files([
     {"path": "/data.txt", "content": "Hello, World!"},
     {"path": "/home/user/my-binary-file", "content": b"123456"}
 ])
@@ -579,7 +713,7 @@ content[Union[str, bytes]]: 文件内容, 文本文件或字节文件（图片�
 **样例**
 ```python
 # 下载文件
-content = client.download_file("/home/user/data.txt")
+content = codeInterpreterClient.download_file("/home/user/data.txt")
 ```
 
 #### 15. 从代码解释器下载多个文件
@@ -596,7 +730,7 @@ files[Dict[str, Union[str, bytes]]]: 包含文件路径和内容的字典，键�
 **样例**
 ```python
 # 下载多个文件
-files = client.download_files(["/home/user/data.txt", "/home/user/my-binary-file"])
+files = codeInterpreterClient.download_files(["/home/user/data.txt", "/home/user/my-binary-file"])
 ```
 
 #### 16. 在代码解释器中安装Python包
@@ -614,13 +748,13 @@ result[Dict[str, Any]]: 包含命令执行结果的字典
 **样例**
 ```python
 # 安装多个Python包
-result = client.install_packages(["requests", "numpy"])
+result = codeInterpreterClient.install_packages(["requests", "numpy"])
 
 # 安装指定版本的包
-result = client.install_packages(["requests==2.26.0", "numpy==1.24.3"])
+result = codeInterpreterClient.install_packages(["requests==2.26.0", "numpy==1.24.3"])
 
 # 升级已安装的包
-result = client.install_packages(["requests", "numpy"], upgrade=True)
+result = codeInterpreterClient.install_packages(["requests", "numpy"], upgrade=True)
 ```
 
 #### 17. 清除代码解释器上下文
@@ -631,11 +765,11 @@ result[Dict[str, Any]]: 包含命令执行结果的字典
 
 **样例**
 ```python
-client.execute_code("x = 10")
-client.execute_code("print(x)")
+codeInterpreterClient.execute_code("x = 10")
+codeInterpreterClient.execute_code("print(x)")
 # 清除上下文
-result = client.clear_context()
-client.execute_code("print(x)")
+result = codeInterpreterClient.clear_context()
+codeInterpreterClient.execute_code("print(x)")
 ```
 
 ###上下文管理器
@@ -652,14 +786,14 @@ client.execute_code("print(x)")
 **样例**
 ```python
 # 使用环境变量中的 API Key（代码解释器创建时使用 API_KEY 认证）
-with code_session("cn-southwest-2", "my-code-interpreter-name") as client:
-    client.execute_code("print('Hello, World!')")
+with code_session("cn-southwest-2", "my-code-interpreter-name") as codeInterpreterClient:
+    codeInterpreterClient.execute_code("print('Hello, World!')")
 
 # 传入 API Key（代码解释器创建时使用 API_KEY 认证）
-with code_session("cn-southwest-2", "my-code-interpreter-name", api_key="your-api-key") as client:
-    client.execute_code("print('Hello, World!')")
+with code_session("cn-southwest-2", "my-code-interpreter-name", api_key="your-api-key") as codeInterpreterClient:
+    codeInterpreterClient.execute_code("print('Hello, World!')")
 
 # 使用 IAM 认证
-with code_session("cn-southwest-2", "my-code-interpreter-name", auth_type="IAM") as client:
-    client.execute_code("print('Hello, World!')")
+with code_session("cn-southwest-2", "my-code-interpreter-name", auth_type="IAM") as codeInterpreterClient:
+    codeInterpreterClient.execute_code("print('Hello, World!')")
 ```

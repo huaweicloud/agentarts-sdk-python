@@ -832,7 +832,9 @@ class Browser:
             session_id: Optional session ID specified by the client. When None,
                 the server generates one.
             viewport: Optional viewport configuration dict.
-            profile_configuration: Optional profile configuration dict.
+            profile_id: Optional profile ID (UUID). Sent as the
+                ``X-hw-Agentarts-Browser-Profile-Id`` header to restore the
+                browser state persisted in that profile.
             allowed_domains: Optional list of allowed domain patterns.
             blocked_domains: Optional list of blocked domain patterns.
             proxy_configuration: Optional proxy configuration dict.
@@ -1729,7 +1731,7 @@ def browser_session(
     api_key: str | None = None,
     verify_ssl: bool | str = True,
     viewport: dict | None = None,
-    profile_configuration: dict | None = None,
+    profile_id: str | None = None,
     allowed_domains: list[str] | None = None,
     blocked_domains: list[str] | None = None,
     proxy_configuration: dict | None = None,
@@ -1749,7 +1751,9 @@ def browser_session(
         verify_ssl: SSL verification. True to verify, False to skip,
             or a string path to a CA bundle. Defaults to True.
         viewport: Optional viewport configuration dict.
-        profile_configuration: Optional browser profile configuration dict.
+        profile_id: Optional profile ID (UUID). Sent as the
+            ``X-hw-Agentarts-Browser-Profile-Id`` header, restoring the
+            browser state persisted in that profile.
         allowed_domains: Optional list of allowed domain patterns.
         blocked_domains: Optional list of blocked domain patterns. Mutually
             exclusive with allowed_domains.
@@ -1769,7 +1773,7 @@ def browser_session(
         session_name=session_name,
         session_id=session_id,
         viewport=viewport,
-        profile_configuration=profile_configuration,
+        profile_id=profile_id,
         allowed_domains=allowed_domains,
         blocked_domains=blocked_domains,
         proxy_configuration=proxy_configuration,
