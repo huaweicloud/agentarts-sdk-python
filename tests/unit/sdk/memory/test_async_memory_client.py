@@ -1,5 +1,6 @@
 """Unit tests for AsyncMemoryClient"""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -212,6 +213,49 @@ class TestAsyncMemoryClientUnsupportedMessage:
 
 class TestAsyncMemorySession:
     """Tests for AsyncMemorySession."""
+
+    @pytest.mark.asyncio
+    async def test_concurrent_first_writes_share_one_session(self):
+        session = AsyncMemorySession(space_id="space-123", actor_id="user-1", api_key="test-key")
+        plane = AsyncMock()
+        session._async_data_plane = plane
+
+        async def create(space_id: str, request: SessionCreateRequest) -> SessionInfo:
+            session_id = f"session-{plane.create_memory_session.await_count}"
+            # Let the other writer start while the creation request is in flight.
+            await asyncio.sleep(0)
+            return SessionInfo(id=session_id, space_id=space_id, actor_id=request.actor_id)
+
+        plane.create_memory_session.side_effect = create
+        await asyncio.gather(
+            session.add_messages([TextMessage(role="user", content="first")]),
+            session.add_messages([TextMessage(role="user", content="second")]),
+        )
+
+        plane.create_memory_session.assert_awaited_once()
+        assert session.session_id == "session-1"
+        assert [call.kwargs["session_id"] for call in plane.add_messages.await_args_list] == [
+            "session-1",
+            "session-1",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_session_creation_can_retry_after_failure(self):
+        session = AsyncMemorySession(space_id="space-123", actor_id="user-1", api_key="test-key")
+        plane = AsyncMock()
+        session._async_data_plane = plane
+        plane.create_memory_session.side_effect = [
+            RuntimeError("creation failed"),
+            SessionInfo(id="retried", space_id="space-123", actor_id="user-1"),
+        ]
+
+        with pytest.raises(RuntimeError, match="creation failed"):
+            await session.list_messages()
+        plane.list_messages.assert_not_awaited()
+
+        await asyncio.wait_for(session.list_messages(), timeout=2)
+        assert plane.create_memory_session.await_count == 2
+        assert plane.list_messages.await_args.kwargs["session_id"] == "retried"
 
     @pytest.mark.asyncio
     async def test_session_with_existing_session_id(self):
