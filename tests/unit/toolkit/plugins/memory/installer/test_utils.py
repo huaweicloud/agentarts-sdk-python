@@ -2,9 +2,11 @@
 
 import json
 import os
-
 import sys
+from pathlib import Path
+
 import pytest
+
 from agentarts.toolkit.plugins.memory.installer import utils
 from agentarts.toolkit.plugins.memory.installer.utils import (
     DEFAULT_REGION,
@@ -12,6 +14,7 @@ from agentarts.toolkit.plugins.memory.installer.utils import (
     ENV_REGION,
     ENV_SPACE_ID,
     EscapeInterrupt,
+    _mask_api_key,
     add,
     check_env,
     claude_hooks_template,
@@ -50,7 +53,6 @@ from agentarts.toolkit.plugins.memory.installer.utils import (
     write_env_file,
     write_json_atomic,
     write_shell_rc,
-    _mask_api_key,
 )
 
 
@@ -319,18 +321,19 @@ class TestEnsureCredentialsRegionPrompt:
 
 
 class TestShellRc:
-    def test_get_shell_rc_zsh(self, monkeypatch):
+    def test_get_shell_rc_zsh(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setenv("SHELL", "/bin/zsh")
-        monkeypatch.setenv("HOME", "/home/test")
-        assert get_shell_rc() == "/home/test/.zshrc"
+        assert get_shell_rc() == str(tmp_path / ".zshrc")
 
-    def test_get_shell_rc_bash(self, monkeypatch):
+    def test_get_shell_rc_bash(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setenv("SHELL", "/bin/bash")
-        monkeypatch.setenv("HOME", "/home/test")
-        assert get_shell_rc() == "/home/test/.bashrc"
+        assert get_shell_rc() == str(tmp_path / ".bashrc")
 
-    def test_write_shell_rc_dedup(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HOME", str(tmp_path))
+    def test_write_shell_rc_dedup(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        # Exercise the shell file branch, never the host's setx command.
+        monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setenv("SHELL", "/bin/zsh")
         rc = str(tmp_path / ".zshrc")
         # Write once.
@@ -524,9 +527,8 @@ class TestListAll:
 
 
 class TestExpand:
-    def test_tilde(self, monkeypatch):
-        monkeypatch.setenv("HOME", "/home/test")
-        assert expand("~/.claude") == "/home/test/.claude"
+    def test_tilde(self, tmp_path: Path) -> None:
+        assert expand("~/.claude") == str(tmp_path / ".claude")
 
     def test_env_var(self, monkeypatch):
         monkeypatch.setenv("FOO", "/bar")
@@ -976,11 +978,12 @@ class TestShellRcWindows:
         assert calls[0] == ["setx", ENV_API_KEY, "secret123"]
         assert calls[1] == ["setx", ENV_SPACE_ID, "space-12345"]
 
-    def test_get_shell_rc_unix_unchanged(self, monkeypatch):
+    def test_get_shell_rc_unix_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
         monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setenv("SHELL", "/bin/zsh")
-        monkeypatch.setenv("HOME", "/home/test")
-        assert get_shell_rc() == "/home/test/.zshrc"
+        assert get_shell_rc() == str(tmp_path / ".zshrc")
 
 
 # -- _mask_api_key --
