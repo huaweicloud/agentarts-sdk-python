@@ -558,3 +558,72 @@ async def process_message(session_id: str, message: str) -> str:
 3. **流式响应**: 流式输出使用 SSE (Server-Sent Events) 格式
 4. **健康检查**: 建议实现自定义健康检查逻辑，特别是有状态 Agent
 5. **WebSocket 生命周期**: 需要自行处理连接的 accept、receive、send、close
+
+## AG-UI 与 Managed Chat
+
+在应用启动前挂载所需的协议。仅创建 `AgentArtsRuntimeApp` 时，原有 `/invocations`、`/ping` 和 `/ws` 保持原来的行为。部署到 AgentArts 时使用前缀匹配，客户端会自动在容器路径前加上 `/runtimes/{runtime_name}/invocations`。请将数据面地址配置为网关源地址。
+
+| 容器路径 | 客户端方法 | 返回内容 |
+|---|---|---|
+| POST /ag-ui | `invoke_agui` | 按 type 区分的事件，RUN_FINISHED 或 RUN_ERROR 结束 |
+| POST /v1/chat/completions | `invoke_chat` | 发起对话或提交续答，保留 SSE 的 event、id 和 data |
+| POST /v1/chat/playground | `invoke_chat_playground` | 仅本轮生效的配置，需提供调试回调 |
+| POST /v1/chat/interrupt | `invoke_chat_interrupt` | 单个 JSON 回执，省略请求体时默认为 cancel |
+| GET /v1/chat/history | `show_chat_history` | 按页读取历史，空页仍有 status 为 done 的终帧 |
+
+### 挂载服务端
+
+```python
+from agentarts.sdk.runtime import AgentArtsRuntimeApp, create_agui_agent, mount_managed_chat_http
+
+
+def configure(app: AgentArtsRuntimeApp, authenticate, adapter):
+    async def execute(body, run):
+        run.emit_text("已收到请求")
+        return {"result": {"ok": True}}
+
+    store = create_agui_agent(
+        app, authenticate=authenticate, execute=execute,
+        resolve_session_scope=lambda request, principal: request.headers["x-hw-agentarts-session-id"],
+    )
+    mount_managed_chat_http(app, adapter, authenticate=authenticate)
+    return store
+```
+
+`authenticate(request)` 应返回非空字符串组成的 `(tenant, subject)`。在应用关停时调用 `store.close()`。适配器实现 `start_chat`、`answer_question`、`read_history` 和 `interrupt`，按需实现 `start_playground`。流式回调可返回异步迭代器或 `ChatExecution`。后者可通过 `execution_done` 指明后台执行的实际完成时间。参考 [协议测试](../../../tests/unit/sdk/runtime/test_chat_protocols.py)。
+
+### 调用客户端
+
+```python
+from agentarts.sdk.service import RuntimeClient
+
+
+def chat(client: RuntimeClient, runtime: str, session: str):
+    with client.invoke_chat(runtime, session, {"query": "查询订单"}) as stream:
+        for frame in stream:
+            if frame["event"] == "chat.ask_user_question":
+                return frame["data"]
+            if frame["event"] in {"chat.final", "chat.error"}:
+                return frame
+    return None
+```
+
+`with` 在提前退出时释放连接。调用 `invoke_agui` 时迭代得到的是 AG-UI 事件本身。收到 RUN_ERROR 时请按业务失败处理，缺少终态时会抛出 `RuntimeStreamError`。
+
+### 接入约束
+
+- 示例中的认证函数由应用提供，应验证调用凭据并返回稳定的租户和主体。认证失败时拒绝访问。会话 ID 和用户 ID 不能代替认证。使用 IAM V11 时不要再附带 Bearer 令牌。
+- 新对话由服务端生成轮次 ID。收到 `chat.ask_user_question` 时，从 `data.request_id` 读取问题 ID，保留原 `source` 和会话。续答中的 `status` 取 `answered` 或 `skipped`。回答示例见下方。外层 SSE 的 id 可以仍是原轮次 ID。
+- 业务适配器负责验证问题归属、原子消费答案、历史持久化和中断行为。只有实现 Playground 回调时才挂载调试路由并启用进程内问题跟踪。适配器在续答时可返回所属轮次 ID，已跟踪的问题会核对该 ID。
+- 首帧或心跳前执行失败会返回 HTTP 500 和 JSON。流已开始时服务端通过 `chat.error` 结束。正常完成不会触发 Managed Chat 的取消信号，提前断开时适配器应尽快停止相关工作。
+- AG-UI 的相同请求可重放已保留的消息和状态快照。相同 runId 携带不同输入会返回 409。恢复中断时保留 threadId，使用新的 runId，并在 resume 数组中逐项回答待处理的 interruptId。
+- 默认存储在进程内。持久化存储使用应用独占的私有目录和独立密钥，不同进程不要共享同一文件。需要隔离会话时请明确设置会话范围解析函数。
+
+```json
+{
+  "request_id": "question-1",
+  "source": "permission_interrupt",
+  "status": "answered",
+  "answers": [{"selected_options": ["yes"]}]
+}
+```

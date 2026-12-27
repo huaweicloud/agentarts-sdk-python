@@ -402,7 +402,7 @@ class BaseHTTPClient:
             )
 
             content_type = response.headers.get("Content-Type", "")
-            is_stream = any(ct in content_type for ct in _STREAM_CONTENT_TYPES)
+            is_stream = any(ct in content_type.lower() for ct in _STREAM_CONTENT_TYPES)
 
             if is_stream:
                 return RequestResult(

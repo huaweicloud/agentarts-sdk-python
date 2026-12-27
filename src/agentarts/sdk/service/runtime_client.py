@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from agentarts.sdk.service.http_client import BaseHTTPClient, RequestConfig, RequestResult, SignMode
+from agentarts.sdk.service.runtime_protocol import RuntimeProtocols
 from agentarts.sdk.utils.constant import (
     get_control_plane_endpoint,
     get_runtime_data_plane_endpoint,
@@ -162,7 +163,7 @@ _STREAM_RESPONSE_TYPES = {
 }
 
 
-class RuntimeClient:
+class RuntimeClient(RuntimeProtocols):
     """
     Client for the AgentArts runtime service.
 
