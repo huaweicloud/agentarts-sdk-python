@@ -13,7 +13,9 @@ from agentarts.sdk.service.http_client import (
 )
 from agentarts.sdk.service.iam_client import IAMClient
 from agentarts.sdk.service.runtime_client import LocalRuntimeClient, RuntimeClient
+from agentarts.sdk.service.runtime_protocol import ProtocolStream
 from agentarts.sdk.service.swr_client import SWRClient
+from agentarts.sdk.utils.protocol_wire import RuntimeProtocolError, RuntimeStreamError
 
 __all__ = [
     "APIException",
@@ -23,6 +25,9 @@ __all__ = [
     "MemoryAPIException",
     "RequestConfig",
     "RequestResult",
+    "ProtocolStream",
     "RuntimeClient",
+    "RuntimeProtocolError",
+    "RuntimeStreamError",
     "SWRClient",
 ]

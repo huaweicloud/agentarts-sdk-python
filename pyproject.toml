@@ -40,6 +40,8 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
+    "anyio>=3.6.2,<5",
+    "jsonpatch>=1.33,<2",
     "huaweicloudsdkagentidentity>=3.1.0",
     "huaweicloudsdkiam>=3.1.0",
     "huaweicloudsdkswr>=3.1.0",

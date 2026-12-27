@@ -22,12 +22,14 @@ name = "agentarts-sdk"
 version = "0.1.4dev072801"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "cryptography" },
     { name = "docker" },
     { name = "httpx" },
     { name = "huaweicloudsdkagentidentity" },
     { name = "huaweicloudsdkiam" },
     { name = "huaweicloudsdkswr" },
+    { name = "jsonpatch" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyjwt" },
@@ -129,6 +131,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=3.6.2,<5" },
     { name = "agentarts-sdk", extras = ["web", "langchain", "langgraph", "autogen", "crewai", "vector-stores", "database", "monitoring", "huaweicloud", "docs"], marker = "extra == 'all'" },
     { name = "asyncpg", marker = "extra == 'database'", specifier = ">=0.29.0" },
     { name = "crewai", marker = "extra == 'crewai'", specifier = ">=0.1.0" },
@@ -141,6 +144,7 @@ requires-dist = [
     { name = "huaweicloudsdkobs", marker = "extra == 'huaweicloud'", specifier = ">=3.1.0" },
     { name = "huaweicloudsdkswr", specifier = ">=3.1.0" },
     { name = "huaweicloudsdkswr", marker = "extra == 'huaweicloud'", specifier = ">=3.1.0" },
+    { name = "jsonpatch", specifier = ">=1.33,<2" },
     { name = "langchain", marker = "extra == 'langchain'", specifier = ">=0.1.0" },
     { name = "langchain", marker = "extra == 'langgraph'", specifier = ">=0.1.0" },
     { name = "langchain-community", marker = "extra == 'langchain'", specifier = ">=0.0.10" },

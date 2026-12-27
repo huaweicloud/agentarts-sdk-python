@@ -916,11 +916,17 @@ class TestHandleWebsocket:
 class TestRun:
     """Tests for run method."""
 
-    def test_run_default_host(self):
-        """Test run uses default host."""
+    def test_run_default_host(self, monkeypatch):
+        """The default outside a container must not depend on the test runner's network."""
+        for name in ("AGENTARTS_BIND_IP", "DOCKER_CONTAINER", "KUBERNETES_SERVICE_HOST"):
+            monkeypatch.delenv(name, raising=False)
         app = AgentArtsRuntimeApp()
 
-        with patch("uvicorn.run") as mock_run:
+        with (
+            patch("agentarts.sdk.runtime.app.os.path.exists", return_value=False),
+            patch("agentarts.sdk.runtime.app.Path.read_text", return_value=""),
+            patch("uvicorn.run") as mock_run,
+        ):
             app.run()
             mock_run.assert_called_once()
             call_kwargs = mock_run.call_args[1]

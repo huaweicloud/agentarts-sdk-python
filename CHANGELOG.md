@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Optional AG-UI and Managed Chat routes plus streaming and control operations on `RuntimeClient`.
 - Runtime `lifecycle_config` support for create/update APIs and Toolkit deployments, including timeout validation and generated YAML configuration
 
 - `MemoryAPIException` exported from `agentarts.sdk.service`, with `is_network_error` / `retryable` helper properties

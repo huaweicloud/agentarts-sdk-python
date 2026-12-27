@@ -63,6 +63,8 @@ The SDK provides `AgentArtsRuntimeApp` to wrap your agent logic as a standard HT
 - `GET /ping` - Health check endpoint
 - `WS /ws` - WebSocket endpoint for streaming
 
+Register [AG-UI and Managed Chat](docs/cn/sdk_user_guide/runtime_user_guide.md#ag-ui-与-managed-chat) before serving to enable streaming runs, approval replies, history and interrupt operations.
+
 ### Example: LangGraph Agent
 
 ```python
