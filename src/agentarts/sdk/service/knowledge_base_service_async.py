@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from agentarts.sdk.utils.constant import get_control_plane_endpoint, get_region
+from agentarts.sdk.utils.constant import get_knowledge_base_endpoint, get_region
 from agentarts.sdk.utils.user_agent import build_user_agent
 
 from .knowledge_base_service import KnowledgeBaseAPIException
@@ -39,9 +39,10 @@ class AsyncKnowledgeBaseHttpService:
             timeout: Request timeout in seconds
             verify_ssl: SSL verification setting (True/False/CA bundle path)
 
-            sign_mode: Signing mode, "sdk" (SDK-HMAC-SHA256, default) or "v11"
-                (V11-HMAC-SHA256 derived signing, required by beta APIG).
-                Falls back to KB_SIGN_MODE environment variable, then "sdk".
+            sign_mode: Signing mode, "v11" (V11-HMAC-SHA256 derived signing,
+                default; required by the Knowledge Base APIG) or "sdk"
+                (SDK-HMAC-SHA256, explicit opt-out for gateways that accept it).
+                Falls back to KB_SIGN_MODE environment variable, then "v11".
             derived_service: Service name in the V11 credential scope (default "apic")
         Raises:
             ValueError: If required AK/SK credentials are not available
@@ -55,7 +56,7 @@ class AsyncKnowledgeBaseHttpService:
         self._auth_strategy.setup_credentials(self.region_name)
         self.credentials = self._auth_strategy.credentials
 
-        self._sign_mode = sign_mode or os.getenv("KB_SIGN_MODE", "sdk")
+        self._sign_mode = sign_mode or os.getenv("KB_SIGN_MODE", "v11")
         if self._sign_mode not in ("sdk", "v11"):
             raise ValueError(f"Unsupported sign_mode: {self._sign_mode} (expected 'sdk' or 'v11')")
         self._derived_service = derived_service
@@ -80,7 +81,7 @@ class AsyncKnowledgeBaseHttpService:
         """Get control plane base URL."""
         if self._endpoint:
             return self._endpoint.rstrip("/")
-        return get_control_plane_endpoint(self.region_name)
+        return get_knowledge_base_endpoint(self.region_name)
 
     async def _make_request(
         self,

@@ -361,3 +361,135 @@ class TestAsyncDataPlaneValidation:
                 k=10,
                 space_id="",
             )
+
+
+class TestAsyncAccessPlaneScope:
+    """Tests for async access-plane scope capabilities."""
+
+    @pytest.mark.asyncio
+    async def test_async_create_memory_session_with_scope(self):
+        from unittest.mock import patch
+
+        client = AsyncMemoryClient(region_name="cn-north-4", api_key="test-key")
+
+        with patch.object(
+            client._async_data_plane.client,
+            "create_session",
+            new=AsyncMock(
+                return_value={
+                    "id": "s-async-1",
+                    "space_id": "space-123",
+                    "actor_id": "user-1",
+                    "scope": {"project_id": "p1"},
+                }
+            ),
+        ) as mock_create:
+            info = await client.create_memory_session(
+                space_id="space-123",
+                actor_id="user-1",
+                scope={"project_id": "p1"},
+            )
+
+        mock_create.assert_awaited_once_with(
+            "space-123",
+            {"actor_id": "user-1", "scope": {"project_id": "p1"}},
+        )
+        assert info.scope == {"project_id": "p1"}
+
+    @pytest.mark.asyncio
+    async def test_async_list_and_search_memories_with_scope(self):
+        from unittest.mock import patch
+
+        import httpx
+
+        from agentarts.sdk.memory import MemoryListFilter
+        from agentarts.sdk.service.memory_service_async import AsyncMemoryHttpService
+
+        client = AsyncMemoryClient(region_name="cn-north-4", api_key="test-key")
+
+        with patch.object(
+            client._async_data_plane.client,
+            "_make_request",
+            new=AsyncMock(
+                return_value={
+                    "items": [
+                        {
+                            "id": "mem-1",
+                            "space_id": "space-123",
+                            "strategy_id": "str-1",
+                            "content": "item",
+                            "scope": {"project_id": "p-12345"},
+                        }
+                    ],
+                    "total": 1,
+                }
+            ),
+        ) as mock_req:
+            list_resp = await client.list_memories(
+                space_id="space-123",
+                filters=MemoryListFilter(scope={"project_id": "p-12345"}),
+            )
+
+        called_params = mock_req.call_args.kwargs["params"]
+        assert called_params["scope"] == '{"project_id":"p-12345"}'
+        assert list_resp.items[0].scope == {"project_id": "p-12345"}
+
+        url = httpx.URL(
+            "https://example.com/v1/core/spaces/space-123/memories",
+            params={"scope": called_params["scope"]},
+        )
+        assert "scope=%7B%22project_id%22%3A%22p-12345%22%7D" in str(url)
+
+        with patch.object(
+            client._async_data_plane.client,
+            "search_memories",
+            new=AsyncMock(return_value={"records": [], "total": 0}),
+        ) as mock_search:
+            await client.search_memories(
+                space_id="space-123",
+                filters=MemorySearchFilter(
+                    query="deploy rule",
+                    scope={"project_id": "p1", "actor_id": "*"},
+                ),
+            )
+        assert mock_search.call_args.args[1]["scope"] == {"project_id": "p1", "actor_id": "*"}
+
+        service = AsyncMemoryHttpService(
+            region_name="cn-north-4",
+            endpoint_type="data",
+            api_key="test-key",
+        )
+        with patch.object(service, "_make_request", new=AsyncMock(return_value={"items": [], "total": 0})) as m:
+            await service.list_memories("space-123", filters={"scope": '{"project_id":"p1"}'})
+            assert m.call_args.kwargs["params"]["scope"] == '{"project_id":"p1"}'
+
+        with pytest.raises(TypeError, match="scope filter must be a dict or JSON string"):
+            await service.list_memories("space-123", filters={"scope": 123})
+
+    @pytest.mark.asyncio
+    async def test_async_memory_session_with_scope(self):
+        mock_data_plane = MagicMock()
+        mock_data_plane.create_memory_session = AsyncMock(
+            return_value=SessionInfo(
+                id="async-session-1",
+                space_id="space-123",
+                actor_id="user-1",
+                scope={"project_id": "p1"},
+            )
+        )
+        mock_data_plane.list_messages = AsyncMock(return_value=MagicMock(items=[], total=0))
+        mock_data_plane.close = AsyncMock()
+
+        session = AsyncMemorySession.of(
+            space_id="space-123",
+            actor_id="user-1",
+            api_key="test-key",
+            scope={"project_id": "p1"},
+        )
+        session._async_data_plane = mock_data_plane
+
+        await session.list_messages()
+
+        create_session_req = mock_data_plane.create_memory_session.call_args.args[1]
+        assert create_session_req.scope == {"project_id": "p1"}
+        assert session.scope == {"project_id": "p1"}

@@ -181,14 +181,16 @@ class AsyncMemoryClient:
             id: str | None = None,
             actor_id: str | None = None,
             assistant_id: str | None = None,
-            meta: dict[str, Any] | None = None
+            meta: dict[str, Any] | None = None,
+            scope: dict[str, str] | None = None,
     ) -> SessionInfo:
         """Create Memory Session - identical to sync version."""
         session_request = SessionCreateRequest(
             id=id,
             actor_id=actor_id,
             assistant_id=assistant_id,
-            meta=meta
+            meta=meta,
+            scope=scope,
         )
 
         return await self._async_data_plane.create_memory_session(space_id, session_request)
@@ -229,7 +231,8 @@ class AsyncMemoryClient:
             *,
             timestamp: int | None = None,
             idempotency_key: str | None = None,
-            is_force_extract: bool = False
+            is_force_extract: bool = False,
+            custom_extract_prompt: str | None = None
     ) -> MessageBatchResponse:
         """Add messages - identical to sync version."""
         message_requests = []
@@ -246,7 +249,8 @@ class AsyncMemoryClient:
             message_requests,
             timestamp=timestamp,
             idempotency_key=idempotency_key,
-            is_force_extract=is_force_extract
+            is_force_extract=is_force_extract,
+            custom_extract_prompt=custom_extract_prompt,
         )
 
     async def list_messages(

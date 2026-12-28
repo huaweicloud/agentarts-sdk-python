@@ -40,8 +40,9 @@ class AsyncKnowledgeBaseClient:
             endpoint: Custom endpoint URL (for development/testing)
             timeout: Request timeout in seconds
             verify_ssl: SSL verification setting (True/False/CA bundle path)
-            sign_mode: "sdk" (default) or "v11" (beta APIG derived signing);
-                falls back to KB_SIGN_MODE environment variable
+            sign_mode: "v11" (default, required by the Knowledge Base APIG)
+                or "sdk" (explicit opt-out); falls back to KB_SIGN_MODE
+                environment variable
             derived_service: V11 credential scope service name (default "apic")
 
         Environment Variables:

@@ -52,8 +52,9 @@ class KnowledgeBaseClient:
                 - True: Verify SSL certificates using system CA bundle (default)
                 - False: Skip SSL verification (not recommended for production)
                 - str: Path to custom CA certificate file
-            sign_mode: "sdk" (default) or "v11" (beta APIG derived signing);
-                falls back to KB_SIGN_MODE environment variable
+            sign_mode: "v11" (default, required by the Knowledge Base APIG)
+                or "sdk" (explicit opt-out); falls back to KB_SIGN_MODE
+                environment variable
             derived_service: V11 credential scope service name (default "apic")
 
         Environment Variables:

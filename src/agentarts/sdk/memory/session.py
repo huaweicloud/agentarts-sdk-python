@@ -74,7 +74,8 @@ class MemorySession:
             actor_id: str,
             session_id: str | None = None,
             region_name: str | None = None,
-            api_key: str | None = None
+            api_key: str | None = None,
+            scope: dict[str, str] | None = None,
     ):
         """
         Initialize MemorySession
@@ -84,7 +85,7 @@ class MemorySession:
         Implementation logic:
             1. Initialize DataPlane (for data plane API calls)
             2. If session_id is not provided, automatically call backend API to create a new Session
-            3. Bind space_id, session_id, actor_id to instance attributes
+            3. Bind space_id, session_id, actor_id, scope to instance attributes
 
         Args:
             space_id: Space ID, required. Specifies the Space to operate on
@@ -95,6 +96,7 @@ class MemorySession:
             region_name: Huawei Cloud region name, optional, default "cn-southwest-2"
             api_key: API Key for data plane authentication, optional.
                 If not provided, will read from HUAWEICLOUD_SDK_MEMORY_API_KEY environment variable.
+            scope: Isolation scope key-value mapping, optional. Passed when auto-creating a new Session.
 
         Raises:
             ValueError: When Session creation fails
@@ -111,11 +113,12 @@ class MemorySession:
             ...     session_id="session-789"
             ... )
 
-            >>> # Method 3: With explicit API key
+            >>> # Method 3: With explicit API key and scope
             >>> session = MemorySession(
             ...     space_id="space-123",
             ...     actor_id="user-456",
-            ...     api_key="your-api-key"
+            ...     api_key="your-api-key",
+            ...     scope={"project_id": "p1"},
             ... )
         """
         if region_name is None:
@@ -123,15 +126,18 @@ class MemorySession:
 
         self.space_id = space_id
         self.actor_id = actor_id
+        self.scope = scope
         self._region_name = region_name
 
         self._data_plane = _DataPlane(region_name=region_name, api_key=api_key)
 
         # If session_id is not provided, call backend API to create a new session
         if session_id is None:
-            session_config = SessionCreateRequest(actor_id=actor_id)
+            session_config = SessionCreateRequest(actor_id=actor_id, scope=scope)
             session_info = self._data_plane.create_memory_session(space_id, session_config)
             self.session_id = session_info.id
+            if session_info.scope is not None:
+                self.scope = session_info.scope
             if not self.session_id:
                 msg = f"Failed to create session: {session_info}"
                 raise ValueError(msg)
@@ -148,7 +154,8 @@ class MemorySession:
             actor_id: str,
             session_id: str | None = None,
             region_name: str | None = None,
-            api_key: str | None = None
+            api_key: str | None = None,
+            scope: dict[str, str] | None = None,
     ) -> "MemorySession":
         """
         Factory method: Create MemorySession
@@ -162,6 +169,7 @@ class MemorySession:
             session_id: Session ID, optional
             region_name: Huawei Cloud region name, optional
             api_key: API Key for data plane authentication, optional
+            scope: Isolation scope key-value mapping, optional
 
         Returns:
             MemorySession: Newly created session instance
@@ -189,7 +197,8 @@ class MemorySession:
             actor_id=actor_id,
             session_id=session_id,
             region_name=region_name,
-            api_key=api_key
+            api_key=api_key,
+            scope=scope,
         )
 
     def __repr__(self) -> str:
@@ -254,7 +263,8 @@ class MemorySession:
             *,
             timestamp: int | None = None,
             idempotency_key: str | None = None,
-            is_force_extract: bool = False
+            is_force_extract: bool = False,
+            custom_extract_prompt: str | None = None
     ) -> MessageBatchResponse:
         """
         Add messages to the bound session - supports text messages, tool call messages, and tool result messages
@@ -264,6 +274,7 @@ class MemorySession:
             timestamp: Client API call time (millisecond timestamp, optional)
             idempotency_key: Idempotency key for batch operations (prevents duplicate writes on retry)
             is_force_extract: Whether to force trigger memory extraction, default False
+            custom_extract_prompt: Optional prompt (up to 5000 characters) for forced extraction.
 
         Returns:
             MessageBatchResponse: List of successfully added messages
@@ -314,7 +325,8 @@ class MemorySession:
             messages=message_requests,
             timestamp=timestamp,
             idempotency_key=idempotency_key,
-            is_force_extract=is_force_extract
+            is_force_extract=is_force_extract,
+            custom_extract_prompt=custom_extract_prompt,
         )
 
     def list_messages(

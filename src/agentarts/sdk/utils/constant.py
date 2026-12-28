@@ -29,6 +29,7 @@ ENV_HUAWEICLOUD_SDK_ID_TOKEN_FILE = "HUAWEICLOUD_SDK_ID_TOKEN_FILE"
 ENV_HUAWEICLOUD_SDK_PROJECT_ID = "HUAWEICLOUD_SDK_PROJECT_ID"
 
 ENV_AGENTARTS_CONTROL_ENDPOINT = "AGENTARTS_CONTROL_ENDPOINT"
+ENV_AGENTARTS_KNOWLEDGE_BASE_ENDPOINT = "AGENTARTS_KNOWLEDGE_BASE_ENDPOINT"
 ENV_AGENTARTS_RUNTIME_DATA_ENDPOINT = "AGENTARTS_RUNTIME_DATA_ENDPOINT"
 ENV_AGENTARTS_MEMORY_DATA_ENDPOINT = "AGENTARTS_MEMORY_DATA_ENDPOINT"
 ENV_AGENTARTS_CODEINTERPRETER_DATA_ENDPOINT = "AGENTARTS_CODEINTERPRETER_DATA_ENDPOINT"
@@ -156,9 +157,7 @@ def get_browser_data_plane_endpoint(endpoint: str | None = None) -> str:
 
 
 def get_memory_endpoint(
-    endpoint_type: str = "control",
-    region: str | None = None,
-    space_id: str | None = None
+    endpoint_type: str = "control", region: str | None = None, space_id: str | None = None
 ) -> str:
     """
     Get the AgentArts memory service endpoint URL.
@@ -195,6 +194,35 @@ def get_memory_endpoint(
         return f"https://memory.{region}.huaweicloud-agentarts.com"
     msg = f"Invalid endpoint type: {endpoint_type}"
     raise ValueError(msg)
+
+
+def get_knowledge_base_endpoint(region: str | None = None) -> str:
+    """
+    Get the AgentArts Knowledge Base service endpoint URL.
+
+    The Knowledge Base service uses its own access domain
+    (knowledge-base.{region}.huaweicloud-agentarts.com), NOT the shared
+    control plane domain (agentarts.{region}.myhuaweicloud.com).
+
+    If AGENTARTS_KNOWLEDGE_BASE_ENDPOINT is set, returns that value directly.
+    Otherwise, constructs the endpoint from the region.
+
+    Args:
+        region: Huawei Cloud region (e.g., "cn-southwest-2").
+                 If not provided, auto-detected from environment.
+
+    Returns:
+        The Knowledge Base service endpoint URL.
+
+    Example:
+        >>> get_knowledge_base_endpoint("cn-southwest-2")
+        "https://knowledge-base.cn-southwest-2.huaweicloud-agentarts.com"
+    """
+    endpoint = os.getenv(ENV_AGENTARTS_KNOWLEDGE_BASE_ENDPOINT)
+    if endpoint:
+        return _ensure_https(endpoint)
+    region = region or get_region()
+    return f"https://knowledge-base.{region}.huaweicloud-agentarts.com"
 
 
 def get_iam_endpoint(region: str | None = None) -> str:

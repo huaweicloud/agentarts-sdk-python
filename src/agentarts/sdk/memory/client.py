@@ -458,7 +458,8 @@ class MemoryClient:
             id: str | None = None,
             actor_id: str | None = None,
             assistant_id: str | None = None,
-            meta: dict[str, Any] | None = None
+            meta: dict[str, Any] | None = None,
+            scope: dict[str, str] | None = None,
     ) -> SessionInfo:
         """
         Create Memory Session.
@@ -473,27 +474,31 @@ class MemoryClient:
             assistant_id: Assistant ID, optional. Identifies service endpoint or
                 assistant in session
             meta: Metadata, optional. For storing extra session information
+            scope: Isolation scope key-value mapping, optional (e.g.
+                ``{"project_id": "p1", "actor_id": "user-456"}``)
 
         Returns:
-            SessionInfo: Created session information, containing session_id field
+            SessionInfo: Created session information, containing id and scope fields
 
         Examples:
             >>> # Basic usage
             >>> session = client.create_memory_session(space_id="space-123")
             >>> print(f"Session ID: {session.id}")
 
-            >>> # With participant information
+            >>> # With participant and scope information
             >>> session = client.create_memory_session(
             ...     space_id="space-123",
             ...     actor_id="user-456",
-            ...     assistant_id="assistant-789"
+            ...     assistant_id="assistant-789",
+            ...     scope={"project_id": "p1"},
             ... )
         """
         session_request = SessionCreateRequest(
             id=id,
             actor_id=actor_id,
             assistant_id=assistant_id,
-            meta=meta
+            meta=meta,
+            scope=scope,
         )
 
         return self._data_plane.create_memory_session(space_id, session_request)
@@ -638,7 +643,8 @@ class MemoryClient:
             *,
             timestamp: int | None = None,
             idempotency_key: str | None = None,
-            is_force_extract: bool = False
+            is_force_extract: bool = False,
+            custom_extract_prompt: str | None = None
     ) -> MessageBatchResponse:
         """
         Add messages.
@@ -678,6 +684,8 @@ class MemoryClient:
                 - True: Immediately trigger memory extraction (even if idle time
                     threshold not reached)
                 - False: Trigger according to Space configured idle time threshold (default)
+            custom_extract_prompt: Optional prompt (up to 5000 characters) for forced extraction.
+                Supplying a prompt requires is_force_extract=True (otherwise status 400).
 
         Returns:
             MessageBatchResponse: Batch add result, containing:
@@ -758,7 +766,8 @@ class MemoryClient:
             message_requests,
             timestamp=timestamp,
             idempotency_key=idempotency_key,
-            is_force_extract=is_force_extract
+            is_force_extract=is_force_extract,
+            custom_extract_prompt=custom_extract_prompt,
         )
 
     def list_messages(
