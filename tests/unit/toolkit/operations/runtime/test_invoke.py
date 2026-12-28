@@ -1,12 +1,16 @@
 """Unit tests for invoke.py module"""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from huaweicloudsdkagentarts.v1 import AgentArtsClient, model
 
 from agentarts.sdk.utils.constant import _ensure_https
 from agentarts.toolkit.operations.runtime.invoke import (
     InvokeMode,
+    _check_file_transfer_enabled,
+    _get_data_endpoint,
     _resolve_agent_info,
     _validate_and_normalize_custom_path,
     invoke_agent,
@@ -405,3 +409,182 @@ agents:
 
                 call_args = mock_instance.invoke_agent.call_args
                 assert call_args.kwargs["custom_path"] == "api/v2/stream"
+
+
+# --- management-plane helpers migrated to the raw control-plane channel --------
+
+REGION = "cn-north-4"
+NAME = "demo-agent"
+ACCESS = "https://rt-1.agentarts.cn-north-4.myhuaweicloud.com"
+
+
+def show_payload(enabled=True, access_endpoint=ACCESS, nested_access_endpoint=None):
+    """Show response as the service sends it: ``access_endpoint`` is the top-level
+    field declared by the generated ``ShowCoreRuntimeResponse``;
+    ``nested_access_endpoint`` only exists to prove the nested value is ignored."""
+    invoke = {"port": 8080, "protocol": "HTTP", "url_match_type": "ACCURATE_MATCH"}
+    if enabled is not None:
+        invoke["file_transfer_config"] = {"enabled": enabled}
+    if nested_access_endpoint is not None:
+        invoke["access_endpoint"] = nested_access_endpoint
+    payload = {"id": "rt-1", "name": NAME, "latest_version": "v1",
+               "version_detail": {"version": "v1", "invoke_config": invoke}}
+    if access_endpoint is not None:
+        payload["access_endpoint"] = access_endpoint
+    return payload
+
+
+@pytest.fixture(scope="module")
+def cp_binder():
+    client = object.__new__(AgentArtsClient)
+    client.model_package = model
+    return client
+
+
+class FakeControlApi:
+    """Fakes only the network; binding uses the real upstream deserializer."""
+
+    def __init__(self, binder, items=None, show=None, show_exc=None, list_exc=None):
+        self._b = binder
+        self._items = items if items is not None else [{"id": "rt-1", "name": NAME}]
+        self._show = show if show is not None else show_payload()
+        self._show_exc = show_exc
+        self._list_exc = list_exc
+        self.list_calls = []
+        self.show_calls = []
+
+    def _deserialize(self, data, klass):
+        return self._b._deserialize(data, klass)
+
+    def list_core_runtimes(self, request):
+        self.list_calls.append(request)
+        if self._list_exc is not None:
+            raise self._list_exc
+        return self._b._deserialize({"items": self._items, "total": len(self._items)},
+                                    "ListCoreRuntimesResponse")
+
+    def show_core_runtime(self, request):
+        # Same binding as the generated method: response_type is the model name.
+        self.show_calls.append(request)
+        if self._show_exc is not None:
+            raise self._show_exc
+        return self._b._deserialize(self._show, "ShowCoreRuntimeResponse")
+
+
+@pytest.fixture
+def cp_install(monkeypatch, cp_binder):
+    def install(api):
+        monkeypatch.setattr("agentarts.sdk.service.ControlPlaneClient",
+                            lambda *a, **k: SimpleNamespace(sync_client=api))
+        return api
+    return install
+
+
+class TestCheckFileTransferEnabled:
+    def test_enabled_by_name_passes(self, cp_install, cp_binder):
+        api = cp_install(FakeControlApi(cp_binder, show=show_payload(enabled=True)))
+        assert _check_file_transfer_enabled(NAME, REGION) is None
+        # The plain generated show call: no swapped response type, latest version.
+        shown = api.show_calls[0]
+        assert type(shown).__name__ == "ShowCoreRuntimeRequest"
+        assert shown.runtime_id == "rt-1"
+        assert shown.version is None
+
+    def test_enabled_by_id_passes(self, cp_install, cp_binder):
+        api = cp_install(FakeControlApi(cp_binder, show=show_payload(enabled=True)))
+        assert _check_file_transfer_enabled(NAME, REGION, agent_id="rt-1") is None
+        assert api.list_calls == []  # by-id skips the name lookup
+        assert api.show_calls[0].runtime_id == "rt-1"
+
+    def test_disabled_raises_exact_message(self, cp_install, cp_binder):
+        cp_install(FakeControlApi(cp_binder, show=show_payload(enabled=False)))
+        with pytest.raises(ValueError) as ei:
+            _check_file_transfer_enabled(NAME, REGION)
+        assert str(ei.value) == (
+            f"File transfer is not enabled for agent '{NAME}'. "
+            "To enable file transfer, please:\n"
+            "  1. Set file_transfer_config.enabled=true in .agentarts_config.yaml\n"
+            "  2. Create a new agent with 'agentarts deploy'"
+        )
+
+    def test_missing_file_transfer_block_raises(self, cp_install, cp_binder):
+        cp_install(FakeControlApi(cp_binder, show=show_payload(enabled=None)))
+        with pytest.raises(ValueError, match="File transfer is not enabled"):
+            _check_file_transfer_enabled(NAME, REGION)
+
+    def test_not_found_by_name_raises(self, cp_install, cp_binder):
+        cp_install(FakeControlApi(cp_binder, items=[]))
+        with pytest.raises(ValueError, match=f"Agent '{NAME}' not found"):
+            _check_file_transfer_enabled(NAME, REGION)
+
+    def test_partial_name_match_is_not_found(self, cp_install, cp_binder):
+        cp_install(FakeControlApi(cp_binder, items=[{"id": "rt-x", "name": NAME + "-canary"}]))
+        with pytest.raises(ValueError, match=f"Agent '{NAME}' not found"):
+            _check_file_transfer_enabled(NAME, REGION)
+
+    def test_show_http_error_propagates(self, cp_install, cp_binder):
+        cp_install(FakeControlApi(cp_binder, show_exc=RuntimeError("show boom")))
+        with pytest.raises(RuntimeError, match="show boom"):
+            _check_file_transfer_enabled(NAME, REGION, agent_id="rt-1")
+
+    def test_list_http_error_propagates(self, cp_install, cp_binder):
+        cp_install(FakeControlApi(cp_binder, list_exc=RuntimeError("list boom")))
+        with pytest.raises(RuntimeError, match="list boom"):
+            _check_file_transfer_enabled(NAME, REGION)
+
+
+class TestGetDataEndpoint:
+    def test_env_override_skips_control_plane(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.setenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", "example.com")
+        api = cp_install(FakeControlApi(cp_binder))
+        assert _get_data_endpoint(NAME, REGION) == "https://example.com"
+        assert api.show_calls == []
+        assert api.list_calls == []
+
+    def test_by_name_returns_top_level_access_endpoint(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(cp_binder))
+        assert _get_data_endpoint(NAME, REGION) == ACCESS
+
+    def test_by_id_returns_top_level_access_endpoint(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        api = cp_install(FakeControlApi(cp_binder))
+        assert _get_data_endpoint(NAME, REGION, agent_id="rt-1") == ACCESS
+        assert api.list_calls == []
+        assert api.show_calls[0].runtime_id == "rt-1"
+
+    def test_no_match_returns_empty(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(cp_binder, items=[]))
+        # Original behaviour: empty string (not None) when nothing found.
+        assert _get_data_endpoint(NAME, REGION) == ""
+
+    def test_missing_access_endpoint_returns_empty(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(cp_binder, show=show_payload(access_endpoint=None)))
+        assert _get_data_endpoint(NAME, REGION) == ""
+
+    def test_access_endpoint_https_normalized(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(cp_binder, show=show_payload(access_endpoint="rt-1.example.com")))
+        assert _get_data_endpoint(NAME, REGION) == "https://rt-1.example.com"
+
+    def test_nested_access_endpoint_is_not_used(self, cp_install, cp_binder, monkeypatch):
+        # The nested version_detail.invoke_config.access_endpoint fallback was
+        # dropped: only the top-level field of the generated show response counts.
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(
+            cp_binder, show=show_payload(access_endpoint=None, nested_access_endpoint=ACCESS)))
+        assert _get_data_endpoint(NAME, REGION) == ""
+
+    def test_top_level_access_endpoint_wins_over_nested(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(cp_binder, show=show_payload(
+            access_endpoint="https://top-level.example.com", nested_access_endpoint=ACCESS)))
+        assert _get_data_endpoint(NAME, REGION) == "https://top-level.example.com"
+
+    def test_show_http_error_propagates(self, cp_install, cp_binder, monkeypatch):
+        monkeypatch.delenv("AGENTARTS_RUNTIME_DATA_ENDPOINT", raising=False)
+        cp_install(FakeControlApi(cp_binder, show_exc=RuntimeError("show boom")))
+        with pytest.raises(RuntimeError, match="show boom"):
+            _get_data_endpoint(NAME, REGION, agent_id="rt-1")

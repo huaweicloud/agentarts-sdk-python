@@ -1,12 +1,15 @@
 """Destroy agent operation."""
 
+import logging
 
 from rich.console import Console
 
+from agentarts.sdk.service.control_plane_client import log_failure
 from agentarts.sdk.utils.constant import get_region
 from agentarts.toolkit.operations.runtime.config import get_agent, get_config_file_path
 from agentarts.toolkit.utils.common import echo_error, echo_info, echo_success
 
+logger = logging.getLogger(__name__)
 console = Console()
 
 
@@ -44,19 +47,32 @@ def destroy_agent(
         console.print()
         echo_info("Destroy Agent", f"[cyan]Agent:[/cyan] [white]{agent_name}[/white]\n[cyan]Region:[/cyan] [yellow]{actual_region}[/yellow]")
 
-        from agentarts.sdk.service import RuntimeClient
-        from agentarts.sdk.utils.constant import get_control_plane_endpoint
+        from huaweicloudsdkagentarts.v1 import DeleteCoreRuntimeRequest, ListCoreRuntimesRequest
 
-        verify_ssl = not skip_ssl_verification
-        control_endpoint = get_control_plane_endpoint(actual_region)
-        client = RuntimeClient(control_endpoint=control_endpoint, verify_ssl=verify_ssl)
+        from agentarts.sdk.service import ControlPlaneClient
 
-        result = client.delete_agent_by_name(agent_name=agent_name)
+        control = ControlPlaneClient(actual_region, verify_ssl=not skip_ssl_verification)
+        try:
+            listing = control.sync_client.list_core_runtimes(
+                ListCoreRuntimesRequest(name=agent_name, match_type="EXACT")
+            )
+        except Exception as e:
+            log_failure(control, "list_core_runtimes", e)
+            raise
+        target = next((item for item in (listing.items or []) if item.name == agent_name), None)
 
-        if result:
+        if target is not None:
+            try:
+                control.sync_client.delete_core_runtime(
+                    DeleteCoreRuntimeRequest(runtime_id=target.id)
+                )
+            except Exception as e:
+                log_failure(control, "delete_core_runtime", e)
+                raise
             console.print()
             echo_success(f"Agent '{agent_name}' destroyed successfully")
             return True
+        logger.warning("Agent '%s' not found, nothing to delete", agent_name)
         echo_error(f"Failed to destroy agent '{agent_name}'")
         return False
 

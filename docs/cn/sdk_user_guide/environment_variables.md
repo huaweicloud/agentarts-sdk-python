@@ -124,6 +124,15 @@ SDK 支持自定义服务端点，适用于私有化部署或测试环境。
 export AGENTARTS_CONTROL_ENDPOINT="https://agentarts.cn-north-4.myhuaweicloud.com"
 ```
 
+管理面调用（`ControlPlaneClient`）使用该端点；未设置时按区域拼接默认值：
+
+```python
+from agentarts.sdk.service import ControlPlaneClient
+
+# 自动读取 AGENTARTS_CONTROL_ENDPOINT，否则按 region 拼接默认端点
+cp = ControlPlaneClient("cn-north-4")
+```
+
 ### 数据面端点
 
 数据面端点用于实际的数据操作（如执行代码、存储记忆）：
@@ -398,7 +407,7 @@ print(f"Region: {get_region()}")
 from agentarts.sdk.memory import MemoryClient
 
 # 通过参数指定端点，优先级高于环境变量
-client = MemoryClient(
+memoryClient = MemoryClient(
     region_name="cn-north-4",
     endpoint="https://custom-endpoint.com"
 )

@@ -4,6 +4,7 @@ AgentArts Service Module
 Provides base HTTP client for API calls.
 """
 
+from agentarts.sdk.service.control_plane_client import ControlPlaneClient
 from agentarts.sdk.service.http_client import (
     APIException,
     BaseHTTPClient,
@@ -18,6 +19,7 @@ from agentarts.sdk.service.swr_client import SWRClient
 __all__ = [
     "APIException",
     "BaseHTTPClient",
+    "ControlPlaneClient",
     "IAMClient",
     "LocalRuntimeClient",
     "MemoryAPIException",

@@ -6,6 +6,8 @@
 
 > **警告**: 此操作不可逆，删除后无法恢复 Agent 数据和配置。
 
+> **说明**: `destroy` 命令底层的管理面调用已切换为使用华为云SDK（`huaweicloudsdkagentarts`）客户端的新调用方式。命令参数、使用方式与输出均保持不变，现有脚本无需任何调整。管理面调用方式变更的详细说明请参见[管理面API调用方式变更说明](../sdk_user_guide/management_plane_migration.md)。
+
 ## 参数解释
 
 | 参数 | 简写 | 说明 | 默认值 |
@@ -74,8 +76,10 @@ Destroy Agent
 Agent: my-agent
 Region: cn-southwest-2
 
-Error: Agent 'my-agent' not found
+Error: Failed to destroy agent 'my-agent'
 ```
+
+命令退出码为 1，日志中同时给出 `Agent 'my-agent' not found, nothing to delete` 的告警。
 
 ## 使用示例
 

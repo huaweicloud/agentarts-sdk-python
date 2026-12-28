@@ -3,13 +3,55 @@ AgentArts Model Provider CLI Commands
 
 Provides CLI commands for model provider, model service and model proxy
 operations on the AgentArts model gateway.
+
+Management-plane calls are routed through ``ControlPlaneClient`` (the generated
+``AgentArtsClient``) using the generated request classes. The high-level
+``agentarts.sdk.custom_model_provider.CustomModelProviderClient`` is deliberately
+NOT used or modified here, so the published SDK surface keeps its original
+behaviour.
+
+Request fidelity: the generated request bodies declare every field the legacy
+hand-written HTTP payload sent, so only those fields are populated. Nested
+configuration objects and tag/unbinding lists are user-supplied JSON; they are
+assigned as-is and the upstream serializer
+(``huaweicloudsdkcore.utils.http_utils.sanitize_for_serialization``) passes dicts
+and lists through unchanged, preserving unknown user keys. No supplement classes
+are needed for these models.
 """
 
 import json
 from typing import Annotated, Any
 
 import typer
+from huaweicloudsdkagentarts.v1 import (
+    BatchDisassociateModelProxiesRequest,
+    BatchDisassociateModelProxiesRequestBody,
+    CreateCustomModelProviderModelRequest,
+    CreateCustomModelProviderModelRequestBody,
+    CreateCustomModelProviderRequest,
+    CreateCustomModelProviderRequestBody,
+    CreateModelProxyRequest,
+    CreateModelProxyRequestBody,
+    DeleteCustomModelProviderModelRequest,
+    DeleteCustomModelProviderRequest,
+    ListCustomModelProviderModelsRequest,
+    ListCustomModelProvidersRequest,
+    ListModelManagementQuotasRequest,
+    ShowCustomModelProviderModelRequest,
+    ShowCustomModelProviderRequest,
+    UpdateCustomModelProviderModelRequest,
+    UpdateCustomModelProviderModelRequestBody,
+    UpdateCustomModelProviderRequest,
+    UpdateCustomModelProviderRequestBody,
+    UpdateModelProxyRequest,
+    UpdateModelProxyRequestBody,
+)
+from huaweicloudsdkcore.exceptions.exceptions import SdkException, ServiceResponseException
+from huaweicloudsdkcore.utils.http_utils import sanitize_for_serialization
 
+from agentarts.sdk.service.control_plane_client import log_failure
+from agentarts.sdk.service.http_client import RequestResult
+from agentarts.sdk.utils.common import generate_random_string
 from agentarts.toolkit.utils.common import echo_error, echo_success, echo_warning
 
 custom_model_provider = typer.Typer(help="Model provider management commands")
@@ -26,11 +68,95 @@ def _parse_json(s: str | None) -> dict[str, Any] | None:
         raise ValueError(msg)
 
 
-def _get_model_provider_client(verify_ssl: bool = True):
-    """Get ModelProvider client"""
-    from agentarts.sdk.custom_model_provider import CustomModelProviderClient
+def _get_model_provider_control(verify_ssl: bool = True):
+    """Get the ``ControlPlaneClient`` used for model gateway management calls."""
+    from agentarts.sdk.service import ControlPlaneClient
 
-    return CustomModelProviderClient(verify_ssl=verify_ssl)
+    return ControlPlaneClient(verify_ssl=verify_ssl)
+
+
+def _call(operation, control=None, label: str | None = None) -> RequestResult:
+    """Run a generated-client call, adapting it to the legacy ``RequestResult``.
+
+    The generated SDK returns response objects and raises on failure, while the
+    rendering helpers below consume ``RequestResult``. Adapting here keeps the
+    printed text, JSON key order and exit behaviour unchanged:
+
+    * success: ``data`` is ``sanitize_for_serialization(response)`` - the same
+      dict the legacy raw JSON body produced, in ``openapi_types`` order.
+    * service error: ``data`` carries ``error_code`` / ``error_msg`` so
+      ``_handle_error`` prints ``Error <op> (Code: <code>): <msg>``.
+    * transport error: ``error`` keeps ``BaseHTTPClient``'s ``Request error: {e}``
+      wording (see ``agentarts/sdk/service/http_client.py``).
+
+    Every failure is also handed to ``log_failure`` with the generated method
+    name in ``label``; that only writes log records and never changes the
+    adapted result.
+    """
+    try:
+        response = operation()
+        data = sanitize_for_serialization(response) if response is not None else None
+        return RequestResult(success=True, status_code=200, data=data)
+    except ServiceResponseException as e:
+        if control is not None:
+            log_failure(control, label or "unknown", e)
+        return RequestResult(
+            success=False,
+            status_code=e.status_code,
+            data={"error_code": e.error_code, "error_msg": e.error_msg},
+            error=e.error_msg,
+        )
+    except SdkException as e:
+        if control is not None:
+            log_failure(control, label or "unknown", e)
+        return RequestResult(success=False, status_code=0, error=f"Request error: {e}")
+
+
+def _ensure_agency_name(verify_ssl: bool) -> str:
+    """Return the model proxy agency name, bootstrapping the agency when missing.
+
+    Reproduces the agency bootstrap the legacy
+    ``CustomModelProviderClient.create_model_proxy`` performed, including the
+    exact ``ValueError`` text on a non-409 failure.
+    """
+    from agentarts.sdk.service.iam_client import IAMClient
+
+    iam_client = IAMClient(verify_ssl=verify_ssl)
+
+    agency_name = "AgentArtsCoreGateway"
+    # Set service principal to service.WorkloadSandboxMetadata
+    service_principal = "service.WorkloadSandboxMetadata"
+    trust_policy = {
+        "Version": "5.0",
+        "Statement": [
+            {
+                "Action": ["sts:agencies:assume"],
+                "Effect": "Allow",
+                "Principal": {
+                    "Service": [service_principal]
+                }
+            }
+        ]
+    }
+
+    trust_policy_str = json.dumps(trust_policy)
+
+    try:
+        iam_client.create_agency_with_policy(
+            agency_name=agency_name,
+            trust_policy=trust_policy_str,
+            policy_name="AgentArtsCoreGatewayIdentityAgencyPolicy"
+        )
+    except Exception as e:
+        # A 409 Conflict means the agency already exists with the right policy.
+        if "409" not in str(e):
+            msg = (
+                f"Failed to create agency with policy. Please provide a valid agency_name parameter. "
+                f"Error: {e!s}"
+            )
+            raise ValueError(msg)
+
+    return agency_name
 
 
 def _format_output(data) -> str:
@@ -103,14 +229,24 @@ def create_provider(
         network_config = _parse_json(network_configuration)
         tags_config = _parse_json(tags)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.create_model_provider(
+        # Set default network configuration if not provided
+        if network_config is None:
+            network_config = {"network_mode": "public"}
+
+        body = CreateCustomModelProviderRequestBody(
             name=name,
             base_url=base_url,
             credential_configuration=credential_config,
             network_configuration=network_config,
             description=description,
             tags=tags_config,
+        )
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.create_custom_model_provider(CreateCustomModelProviderRequest(body=body)),
+            control,
+            "create_custom_model_provider",
         )
 
         if result.success:
@@ -146,15 +282,42 @@ def update_provider(
         network_config = _parse_json(network_configuration)
         tags_config = _parse_json(tags)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.update_model_provider(
-            model_provider_id=model_provider_id,
+        # Validate that not all optional parameters are None
+        if all(param is None for param in [
+            name,
+            base_url,
+            credential_config,
+            network_config,
+            description,
+            tags_config
+        ]):
+            updateable_fields = [
+                "name",
+                "base_url",
+                "credential_configuration",
+                "network_configuration",
+                "description",
+                "tags"
+            ]
+            msg = f"At least one parameter must be provided for update. Available fields: {', '.join(updateable_fields)}"
+            raise ValueError(msg)
+
+        body = UpdateCustomModelProviderRequestBody(
             name=name,
             base_url=base_url,
             credential_configuration=credential_config,
             network_configuration=network_config,
             description=description,
             tags=tags_config,
+        )
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.update_custom_model_provider(
+                UpdateCustomModelProviderRequest(custom_model_provider_id=model_provider_id, body=body)
+            ),
+            control,
+            "update_custom_model_provider",
         )
 
         if result.success:
@@ -185,8 +348,15 @@ def delete_provider(
             echo_success("Deletion cancelled")
             return
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.delete_model_provider(model_provider_id=model_provider_id)
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.delete_custom_model_provider(
+                DeleteCustomModelProviderRequest(custom_model_provider_id=model_provider_id)
+            ),
+            control,
+            "delete_custom_model_provider",
+        )
 
         if result.success:
             echo_success("Model provider deleted successfully")
@@ -208,8 +378,15 @@ def get_provider(
         agentarts custom-model-provider get-provider 123
     """
     try:
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.get_model_provider(model_provider_id=model_provider_id)
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.show_custom_model_provider(
+                ShowCustomModelProviderRequest(custom_model_provider_id=model_provider_id)
+            ),
+            control,
+            "show_custom_model_provider",
+        )
 
         if result.success:
             echo_success("Model provider details:")
@@ -245,16 +422,22 @@ def list_providers(
         tag_key_matches_list = _split_csv(tag_key_matches)
         tag_value_matches_list = _split_csv(tag_value_matches)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.list_model_providers(
+        request = ListCustomModelProvidersRequest(
             name=name,
-            model_provider_id=model_provider_id,
+            id=model_provider_id,
             tag_key_exists=tag_key_exists_list,
             tag_key_matches=tag_key_matches_list,
             tag_value_matches=tag_value_matches_list,
             tag_match_policy=tag_match_policy,
             limit=limit,
             offset=offset,
+        )
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.list_custom_model_providers(request),
+            control,
+            "list_custom_model_providers",
         )
 
         if result.success:
@@ -291,14 +474,23 @@ def create_model(
     try:
         type_list = _split_csv(type_)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.create_model(
-            model_provider_id=model_provider_id,
+        body = CreateCustomModelProviderModelRequestBody(
             model=model,
             model_service_name=model_service_name,
-            type_=type_list,
+            type=type_list,
             protocol=protocol,
             description=description,
+        )
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.create_custom_model_provider_model(
+                CreateCustomModelProviderModelRequest(
+                    custom_model_provider_id=model_provider_id, body=body
+                )
+            ),
+            control,
+            "create_custom_model_provider_model",
         )
 
         if result.success:
@@ -332,15 +524,41 @@ def update_model(
     try:
         type_list = _split_csv(type_)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.update_model(
-            model_provider_id=model_provider_id,
-            model_id=model_id,
+        # Validate that not all optional parameters are None
+        if all(param is None for param in [
+            model,
+            model_service_name,
+            type_list,
+            protocol,
+            description
+        ]):
+            updateable_fields = [
+                "model",
+                "model_service_name",
+                "type_",
+                "protocol",
+                "description"
+            ]
+            msg = f"At least one parameter must be provided for update. Available fields: {', '.join(updateable_fields)}"
+            raise ValueError(msg)
+
+        body = UpdateCustomModelProviderModelRequestBody(
             model=model,
             model_service_name=model_service_name,
-            type_=type_list,
+            type=type_list,
             protocol=protocol,
             description=description,
+        )
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.update_custom_model_provider_model(
+                UpdateCustomModelProviderModelRequest(
+                    custom_model_provider_id=model_provider_id, model_id=model_id, body=body
+                )
+            ),
+            control,
+            "update_custom_model_provider_model",
         )
 
         if result.success:
@@ -372,10 +590,16 @@ def delete_model(
             echo_success("Deletion cancelled")
             return
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.delete_model(
-            model_provider_id=model_provider_id,
-            model_id=model_id,
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.delete_custom_model_provider_model(
+                DeleteCustomModelProviderModelRequest(
+                    custom_model_provider_id=model_provider_id, model_id=model_id
+                )
+            ),
+            control,
+            "delete_custom_model_provider_model",
         )
 
         if result.success:
@@ -399,10 +623,16 @@ def get_model(
         agentarts custom-model-provider get-model 123 456
     """
     try:
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.get_model(
-            model_provider_id=model_provider_id,
-            model_id=model_id,
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.show_custom_model_provider_model(
+                ShowCustomModelProviderModelRequest(
+                    custom_model_provider_id=model_provider_id, model_id=model_id
+                )
+            ),
+            control,
+            "show_custom_model_provider_model",
         )
 
         if result.success:
@@ -432,13 +662,19 @@ def list_models(
     try:
         limit, offset = _validate_pagination(limit, offset)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.list_models(
-            model_provider_id=model_provider_id,
+        request = ListCustomModelProviderModelsRequest(
+            custom_model_provider_id=model_provider_id,
             model_service_name=model_service_name,
-            model_id=model_id,
+            id=model_id,
             limit=limit,
             offset=offset,
+        )
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.list_custom_model_provider_models(request),
+            control,
+            "list_custom_model_provider_models",
         )
 
         if result.success:
@@ -478,8 +714,15 @@ def create_proxy(
         inbound_authorizer_config = _parse_json(inbound_authorizer_configuration)
         tags_config = _parse_json(tags)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.create_model_proxy(
+        # Set default name if not provided
+        if name is None:
+            name = f"model-proxy-{generate_random_string(8)}"
+
+        # Handle agency_name if not provided
+        if agency_name is None:
+            agency_name = _ensure_agency_name(verify_ssl=not skip_ssl_verification)
+
+        body = CreateModelProxyRequestBody(
             custom_model_provider_id=custom_model_provider_id,
             name=name,
             description=description,
@@ -488,6 +731,13 @@ def create_proxy(
             inbound_authorizer_configuration=inbound_authorizer_config,
             agent_gateway_id=agent_gateway_id,
             tags=tags_config,
+        )
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.create_model_proxy(CreateModelProxyRequest(body=body)),
+            control,
+            "create_model_proxy",
         )
 
         if result.success:
@@ -516,10 +766,19 @@ def update_proxy(
     try:
         tags_config = _parse_json(tags)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.update_model_proxy(
-            gateway_id=gateway_id,
-            tags=tags_config,
+        # Validate that not all optional parameters are None
+        if all(param is None for param in [tags_config]):
+            updateable_fields = ["tags"]
+            msg = f"At least one parameter must be provided for update. Available fields: {', '.join(updateable_fields)}"
+            raise ValueError(msg)
+
+        body = UpdateModelProxyRequestBody(tags=tags_config)
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.update_model_proxy(UpdateModelProxyRequest(gateway_id=gateway_id, body=body)),
+            control,
+            "update_model_proxy",
         )
 
         if result.success:
@@ -535,7 +794,7 @@ def update_proxy(
 
 @custom_model_provider.command("disassociate-proxies")
 def disassociate_proxies(
-    unbindings: Annotated[str, typer.Option("--unbindings", help="Unbindings list (JSON format), each item is {\"custom_model_provider_id\": \"...\", \"gateway_id\": \"...\"}")],
+    unbindings: Annotated[str, typer.Option("--unbindings", help='Unbindings list (JSON format), each item is {"custom_model_provider_id": "...", "gateway_id": "..."}')],
     skip_ssl_verification: Annotated[bool, typer.Option("--skip-ssl-verification", "-k", help="Skip SSL certificate verification")] = False,
 ):
     """
@@ -547,9 +806,15 @@ def disassociate_proxies(
     try:
         unbindings_list = _parse_json(unbindings)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.batch_disassociate_model_proxies(
-            unbindings=unbindings_list,
+        body = BatchDisassociateModelProxiesRequestBody(unbindings=unbindings_list)
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.batch_disassociate_model_proxies(
+                BatchDisassociateModelProxiesRequest(body=body)
+            ),
+            control,
+            "batch_disassociate_model_proxies",
         )
 
         if result.success:
@@ -582,11 +847,17 @@ def list_quotas(
     try:
         limit, offset = _validate_pagination(limit, offset)
 
-        client = _get_model_provider_client(verify_ssl=not skip_ssl_verification)
-        result = client.list_model_management_quotas(
+        request = ListModelManagementQuotasRequest(
             custom_model_provider_id=custom_model_provider_id,
             limit=limit,
             offset=offset,
+        )
+        control = _get_model_provider_control(verify_ssl=not skip_ssl_verification)
+        api = control.sync_client
+        result = _call(
+            lambda: api.list_model_management_quotas(request),
+            control,
+            "list_model_management_quotas",
         )
 
         if result.success:

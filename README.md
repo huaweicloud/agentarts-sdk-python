@@ -389,6 +389,26 @@ agentarts invoke '{"message": "Hello, AgentArts!"}'
 agentarts destroy
 ```
 
+## Management Plane API Changes
+
+To stay in sync with the Huawei Cloud SDK, management-plane APIs now take a request object and
+return a response object. The previous call style still works but is no longer updated and will
+be retired; please migrate when convenient.
+
+```python
+from agentarts.sdk.service import ControlPlaneClient
+from huaweicloudsdkagentarts.v1 import ListCoreRuntimesRequest
+
+cp = ControlPlaneClient("cn-southwest-2")
+resp = cp.sync_client.list_core_runtimes(ListCoreRuntimesRequest(limit=10))
+print(resp.total)
+```
+
+Existing high-level clients keep their signatures and return types. Agent invocation, streaming
+and file transfer are unchanged.
+See the [management plane migration guide](docs/cn/sdk_user_guide/management_plane_migration.md)
+and [how to add and call management-plane APIs](docs/cn/sdk_user_guide/management_plane_api_extension.md).
+
 ## CLI Commands Reference
 
 | Command                 | Description                                    |
@@ -460,6 +480,8 @@ Refer to [Huawei Cloud AgentArts Documentation](https://docs.huaweicloud.com/age
 
 ## Documentation
 
+- [Management Plane Migration](docs/cn/sdk_user_guide/management_plane_migration.md) - Updated call style for management-plane APIs; the previous style is retained but no longer updated
+- [Management Plane API Extension](docs/cn/sdk_user_guide/management_plane_api_extension.md) - How to call management-plane APIs and get newly released ones by upgrading `huaweicloudsdkagentarts`
 - [SDK User Guides](docs/cn/sdk_user_guide/) - Memory, Code Interpreter, Gateway
 - [CLI User Guides](docs/cn/toolkit_user_guide/) - init, config, deploy, invoke, destroy
 - [Contributing Guide](CONTRIBUTING.md) - Development setup and guidelines

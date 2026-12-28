@@ -300,32 +300,39 @@ async def access_huawei_resource(sts_credentials: Optional[StsCredentials] = Non
 使用 `IdentityClient` 进行手动控制，例如在 Web 回调中完成会话绑定。
 
 ```python
+import asyncio
+
 from agentarts.sdk import IdentityClient
 from huaweicloudsdkagentidentity.v1.model import UserIdentifier
 
-client = IdentityClient(region="cn-north-4")
+identityClient = IdentityClient(region="cn-north-4")
 
-# 手动获取令牌
-token = await client.get_resource_oauth2_token(
-    provider_name="google",
-    scopes=["..."],
-    workload_access_token="...",
-    auth_flow="USER_FEDERATION"
-)
 
-# 手动获取 STS 凭据
-sts_credentials = client.get_resource_sts_token(
-    provider_name="huaweicloud-iam",
-    workload_access_token="...",
-    agency_session_name="my-session"
-)
+async def main():
+    # 手动获取令牌
+    token = await identityClient.get_resource_oauth2_token(
+        provider_name="google",
+        scopes=["..."],
+        workload_access_token="...",
+        auth_flow="USER_FEDERATION"
+    )
 
-# 完成会话绑定 (3LO 流程)
-user_identifier = UserIdentifier(user_id="user-123")
-client.complete_resource_token_auth(
-    session_uri="urn:uuid:...",
-    user_identifier=user_identifier
-)
+    # 手动获取 STS 凭据
+    sts_credentials = identityClient.get_resource_sts_token(
+        provider_name="huaweicloud-iam",
+        workload_access_token="...",
+        agency_session_name="my-session"
+    )
+
+    # 完成会话绑定 (3LO 流程)
+    user_identifier = UserIdentifier(user_id="user-123")
+    identityClient.complete_resource_token_auth(
+        session_uri="urn:uuid:...",
+        user_identifier=user_identifier
+    )
+
+
+asyncio.run(main())
 ```
 
 ### 4. 使用 AgentIdentityContext

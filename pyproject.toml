@@ -40,9 +40,14 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "huaweicloudsdkagentidentity>=3.1.0",
-    "huaweicloudsdkiam>=3.1.0",
-    "huaweicloudsdkswr>=3.1.0",
+    "huaweicloudsdkcore>=3.1.223",
+    # 3.1.227 declares the space fields on the show/create/update responses
+    # themselves (earlier versions wrapped them in ``body``), which the memory
+    # space operations read.
+    "huaweicloudsdkagentarts>=3.1.227",
+    "huaweicloudsdkagentidentity>=3.1.223",
+    "huaweicloudsdkiam>=3.1.223",
+    "huaweicloudsdkswr>=3.1.223",
     "starlette>=0.46.2",
     "uvicorn[standard]>=0.24.0",
     "fastapi>=0.104.0",
@@ -224,6 +229,7 @@ module = [
     "milvus.*",
     "pymilvus.*",
     "huaweicloudsdkcore.*",
+    "huaweicloudsdkagentarts.*",
     "huaweicloudsdkmodelarts.*",
     "huaweicloudsdkiam.*",
 ]
