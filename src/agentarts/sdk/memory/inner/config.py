@@ -416,7 +416,7 @@ class ToolResultMessage:
         tool_result = {
             "tool_call_id": self.tool_call_id,
             "content": self.content,
-            "asset_ref": self.asset_ref
+            "asset_ref": self.asset_ref.to_dict() if isinstance(self.asset_ref, AssetRef) else self.asset_ref
         }
         result = {
             "role": "tool",
