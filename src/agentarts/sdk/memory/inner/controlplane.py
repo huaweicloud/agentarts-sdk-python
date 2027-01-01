@@ -8,7 +8,17 @@ import logging
 
 from agentarts.sdk.service.memory_service import MemoryHttpService
 
-from .config import ApiKeyInfo, SpaceCreateRequest, SpaceInfo, SpaceListResponse, SpaceUpdateRequest
+from .config import (
+    ApiKeyInfo,
+    CreateProfileTemplateRequest,
+    ProfileTemplateInfo,
+    ProfileTemplateListResponse,
+    SpaceCreateRequest,
+    SpaceInfo,
+    SpaceListResponse,
+    SpaceUpdateRequest,
+    UpdateProfileTemplateRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +33,9 @@ class _ControlPlane:
     """
 
     def __init__(
-            self,
-            region_name: str | None = None,
-            verify_ssl: bool | str = True,
+        self,
+        region_name: str | None = None,
+        verify_ssl: bool | str = True,
     ):
         """
         Initialize control plane.
@@ -127,11 +137,7 @@ class _ControlPlane:
         result = self.client.get_space(space_id)
         return SpaceInfo.from_dict(result)
 
-    def list_spaces(
-            self,
-            limit: int = 20,
-            offset: int = 0
-    ) -> SpaceListResponse:
+    def list_spaces(self, limit: int = 20, offset: int = 0) -> SpaceListResponse:
         """
         List Spaces.
 
@@ -186,6 +192,107 @@ class _ControlPlane:
         self.client.delete_space(space_id)
 
         logger.info(f"Space deleted: {space_id}")
+
+    # ---------------- Profile templates (control plane) ---------------- #
+
+    def create_profile_template(
+        self, space_id: str, request: CreateProfileTemplateRequest
+    ) -> ProfileTemplateInfo:
+        """
+        Create a profile template.
+
+        Args:
+            space_id: Space ID
+            request: Creation request (name, scope_keys, prompt, schema, ...)
+
+        Returns:
+            Created template information
+        """
+        logger.info(f"Creating profile template in space: {space_id}")
+        result = self.client.create_profile_template(space_id, request.to_dict())
+        logger.info(f"Profile template created: {result.get('template_id')}")
+        return ProfileTemplateInfo.from_dict(result)
+
+    def list_profile_templates(
+        self,
+        space_id: str,
+        limit: int = 20,
+        offset: int = 0,
+        template_id: str | None = None,
+        scope_keys: list[str] | None = None,
+    ) -> ProfileTemplateListResponse:
+        """
+        List profile templates in a space (summaries without prompt/schema).
+
+        Args:
+            space_id: Space ID
+            limit: Page size (1-20, default 20)
+            offset: Pagination offset (default 0)
+            template_id: Filter by template ID (optional)
+            scope_keys: Filter by dimension names (optional, all must match)
+
+        Returns:
+            ProfileTemplateListResponse: Paginated template summaries
+        """
+        logger.info(f"Listing profile templates in space: {space_id}")
+        filters = {
+            "template_id": template_id,
+            "scope_keys": scope_keys,
+        }
+        result = self.client.list_profile_templates(
+            space_id, limit=limit, offset=offset, filters=filters
+        )
+        logger.info(f"Profile templates retrieved: {len(result.get('items', []))} items")
+        return ProfileTemplateListResponse.from_dict(result)
+
+    def get_profile_template(self, space_id: str, template_id: str) -> ProfileTemplateInfo:
+        """
+        Get a profile template with full detail.
+
+        Args:
+            space_id: Space ID
+            template_id: Template ID
+
+        Returns:
+            ProfileTemplateInfo: Template details
+        """
+        logger.info(f"Getting profile template: {template_id}")
+        result = self.client.get_profile_template(space_id, template_id)
+        return ProfileTemplateInfo.from_dict(result)
+
+    def update_profile_template(
+        self, space_id: str, template_id: str, request: UpdateProfileTemplateRequest
+    ) -> ProfileTemplateInfo:
+        """
+        Update a profile template.
+
+        Args:
+            space_id: Space ID
+            template_id: Template ID
+            request: Update request (only set fields are updated)
+
+        Returns:
+            ProfileTemplateInfo: Updated template details
+        """
+        logger.info(f"Updating profile template: {template_id}")
+        result = self.client.update_profile_template(space_id, template_id, request.to_dict())
+        logger.info(f"Profile template updated: {template_id}")
+        return ProfileTemplateInfo.from_dict(result)
+
+    def delete_profile_template(self, space_id: str, template_id: str) -> None:
+        """
+        Delete a profile template.
+
+        The template must be disabled first — update it with enabled=False
+        before deleting.
+
+        Args:
+            space_id: Space ID
+            template_id: Template ID
+        """
+        logger.info(f"Deleting profile template: {template_id}")
+        self.client.delete_profile_template(space_id, template_id)
+        logger.info(f"Profile template deleted: {template_id}")
 
     def close(self) -> None:
         """Close the control plane and release resources.

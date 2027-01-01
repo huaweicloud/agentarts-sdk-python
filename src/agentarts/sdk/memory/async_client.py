@@ -13,6 +13,9 @@ from typing import Any
 from agentarts.sdk.utils.constant import get_region
 
 from .inner.config import (
+    CreateMemoryRequest,
+    CreateProfileMemRequest,
+    CreateProfileTemplateRequest,
     MemoryInfo,
     MemoryListFilter,
     MemoryListResponse,
@@ -21,6 +24,10 @@ from .inner.config import (
     MessageBatchResponse,
     MessageInfo,
     MessageListResponse,
+    ProfileMemInfo,
+    ProfileMemListResponse,
+    ProfileTemplateInfo,
+    ProfileTemplateListResponse,
     SessionCreateRequest,
     SessionInfo,
     SessionListResponse,
@@ -31,6 +38,9 @@ from .inner.config import (
     TextMessage,
     ToolCallMessage,
     ToolResultMessage,
+    UpdateMemoryRequest,
+    UpdateProfileMemRequest,
+    UpdateProfileTemplateRequest,
 )
 from .inner.controlplane import _ControlPlane
 from .inner.dataplane_async import _AsyncDataPlane
@@ -52,10 +62,10 @@ class AsyncMemoryClient:
     """
 
     def __init__(
-            self,
-            region_name: str | None = None,
-            api_key: str | None = None,
-            verify_ssl: bool | str = True,
+        self,
+        region_name: str | None = None,
+        api_key: str | None = None,
+        verify_ssl: bool | str = True,
     ):
         """
         Initialize Async Memory Client - identical parameters to MemoryClient.
@@ -91,19 +101,19 @@ class AsyncMemoryClient:
     # ==================== Control Plane - Space Management (Synchronous) ====================
 
     def create_space(
-            self,
-            name: str,
-            message_ttl_hours: int = 168,
-            description: str | None = None,
-            tags: list[dict[str, str]] | None = None,
-            memory_extract_idle_seconds: int | None = None,
-            memory_extract_max_tokens: int | None = None,
-            memory_extract_max_messages: int | None = None,
-            public_access_enable: bool = True,
-            private_vpc_id: str | None = None,
-            private_subnet_id: str | None = None,
-            memory_strategies_builtin: list[str] | None = None,
-            memory_strategies_customized: list[dict[str, Any]] | None = None
+        self,
+        name: str,
+        message_ttl_hours: int = 168,
+        description: str | None = None,
+        tags: list[dict[str, str]] | None = None,
+        memory_extract_idle_seconds: int | None = None,
+        memory_extract_max_tokens: int | None = None,
+        memory_extract_max_messages: int | None = None,
+        public_access_enable: bool = True,
+        private_vpc_id: str | None = None,
+        private_subnet_id: str | None = None,
+        memory_strategies_builtin: list[str] | None = None,
+        memory_strategies_customized: list[dict[str, Any]] | None = None,
     ) -> SpaceInfo:
         """Create Space - identical to sync version."""
         request = SpaceCreateRequest(
@@ -118,7 +128,7 @@ class AsyncMemoryClient:
             private_vpc_id=private_vpc_id,
             private_subnet_id=private_subnet_id,
             memory_strategies_builtin=memory_strategies_builtin,
-            memory_strategies_customized=memory_strategies_customized
+            memory_strategies_customized=memory_strategies_customized,
         )
 
         self._ensure_control_plane_initialized(self.region_name)
@@ -130,27 +140,23 @@ class AsyncMemoryClient:
         self._ensure_control_plane_initialized(self.region_name)
         return self._control_plane.get_space(space_id)
 
-    def list_spaces(
-            self,
-            limit: int = 20,
-            offset: int = 0
-    ) -> SpaceListResponse:
+    def list_spaces(self, limit: int = 20, offset: int = 0) -> SpaceListResponse:
         """List all Spaces - identical to sync version."""
         self._ensure_control_plane_initialized(self.region_name)
         return self._control_plane.list_spaces(limit, offset)
 
     def update_space(
-            self,
-            space_id: str,
-            name: str | None = None,
-            description: str | None = None,
-            message_ttl_hours: int | None = None,
-            memory_extract_enabled: bool | None = None,
-            memory_extract_idle_seconds: int | None = None,
-            memory_extract_max_tokens: int | None = None,
-            memory_extract_max_messages: int | None = None,
-            tags: list[dict[str, str]] | None = None,
-            memory_strategies_builtin: list[str] | None = None
+        self,
+        space_id: str,
+        name: str | None = None,
+        description: str | None = None,
+        message_ttl_hours: int | None = None,
+        memory_extract_enabled: bool | None = None,
+        memory_extract_idle_seconds: int | None = None,
+        memory_extract_max_tokens: int | None = None,
+        memory_extract_max_messages: int | None = None,
+        tags: list[dict[str, str]] | None = None,
+        memory_strategies_builtin: list[str] | None = None,
     ) -> SpaceInfo:
         """Update Space configuration - identical to sync version."""
         request = SpaceUpdateRequest(
@@ -162,7 +168,7 @@ class AsyncMemoryClient:
             memory_extract_max_tokens=memory_extract_max_tokens,
             memory_extract_max_messages=memory_extract_max_messages,
             tags=tags,
-            memory_strategies_builtin=memory_strategies_builtin
+            memory_strategies_builtin=memory_strategies_builtin,
         )
 
         self._ensure_control_plane_initialized(self.region_name)
@@ -176,29 +182,39 @@ class AsyncMemoryClient:
     # ==================== Data Plane - Session Management (Async) ====================
 
     async def create_memory_session(
-            self,
-            space_id: str,
-            id: str | None = None,
-            actor_id: str | None = None,
-            assistant_id: str | None = None,
-            meta: dict[str, Any] | None = None,
-            scope: dict[str, str] | None = None,
+        self,
+        space_id: str,
+        id: str | None = None,
+        actor_id: str | None = None,
+        assistant_id: str | None = None,
+        meta: dict[str, Any] | None = None,
+        scope: dict[str, str] | None = None,
+        enable_session_auth: bool | None = None,
     ) -> SessionInfo:
         """Create Memory Session - identical to sync version."""
         session_request = SessionCreateRequest(
             id=id,
             actor_id=actor_id,
             assistant_id=assistant_id,
+            enable_session_auth=enable_session_auth,
             meta=meta,
             scope=scope,
         )
 
         return await self._async_data_plane.create_memory_session(space_id, session_request)
 
-    async def list_sessions(self, space_id: str, actor_id: str | None = None,
-                            limit: int = 20, offset: int = 0) -> SessionListResponse:
+    async def list_sessions(
+        self,
+        space_id: str,
+        actor_id: str | None = None,
+        session_ids: list[str] | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> SessionListResponse:
         """List sessions in a space - identical to sync version."""
-        return await self._async_data_plane.list_sessions(space_id, actor_id, limit, offset)
+        return await self._async_data_plane.list_sessions(
+            space_id, actor_id, session_ids, limit, offset
+        )
 
     async def delete_session(self, space_id: str, session_id: str) -> None:
         """Delete a session (soft delete) - identical to sync version."""
@@ -211,10 +227,7 @@ class AsyncMemoryClient:
     # ==================== Data Plane - Message Management (Async) ====================
 
     async def get_last_k_messages(
-            self,
-            session_id: str,
-            k: int,
-            space_id: str
+        self, session_id: str, k: int, space_id: str
     ) -> list[MessageInfo]:
         """Get last K messages - identical to sync version."""
         return await self._async_data_plane.get_last_k_messages(session_id, k, space_id)
@@ -224,15 +237,15 @@ class AsyncMemoryClient:
         return await self._async_data_plane.get_message(message_id, space_id, session_id)
 
     async def add_messages(
-            self,
-            space_id: str,
-            session_id: str,
-            messages: list[TextMessage | ToolCallMessage | ToolResultMessage],
-            *,
-            timestamp: int | None = None,
-            idempotency_key: str | None = None,
-            is_force_extract: bool = False,
-            custom_extract_prompt: str | None = None
+        self,
+        space_id: str,
+        session_id: str,
+        messages: list[TextMessage | ToolCallMessage | ToolResultMessage],
+        *,
+        timestamp: int | None = None,
+        idempotency_key: str | None = None,
+        is_force_extract: bool = False,
+        custom_extract_prompt: str | None = None,
     ) -> MessageBatchResponse:
         """Add messages - identical to sync version."""
         message_requests = []
@@ -254,31 +267,34 @@ class AsyncMemoryClient:
         )
 
     async def list_messages(
-            self,
-            space_id: str,
-            session_id: str | None = None,
-            limit: int = 10,
-            offset: int = 0
+        self,
+        space_id: str,
+        session_id: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+        order: str | None = None,
+        sort_by: str | None = None,
+        cursor: str | None = None,
     ) -> MessageListResponse:
         """List messages - identical to sync version."""
-        return await self._async_data_plane.list_messages(space_id, session_id, limit, offset)
+        return await self._async_data_plane.list_messages(
+            space_id, session_id, limit, offset, order=order, sort_by=sort_by, cursor=cursor
+        )
 
     # ==================== Data Plane - Memory Management (Async) ====================
 
     async def search_memories(
-            self,
-            space_id: str,
-            filters: MemorySearchFilter | None = None
+        self, space_id: str, filters: MemorySearchFilter | None = None
     ) -> MemorySearchResponse:
         """Search memories - identical to sync version."""
         return await self._async_data_plane.search_memories(space_id, filters)
 
     async def list_memories(
-            self,
-            space_id: str,
-            limit: int = 10,
-            offset: int = 0,
-            filters: MemoryListFilter | None = None
+        self,
+        space_id: str,
+        limit: int = 10,
+        offset: int = 0,
+        filters: MemoryListFilter | None = None,
     ) -> MemoryListResponse:
         """List memory records - identical to sync version."""
         return await self._async_data_plane.list_memories(space_id, limit, offset, filters)
@@ -290,6 +306,99 @@ class AsyncMemoryClient:
     async def delete_memory(self, space_id: str, memory_id: str) -> None:
         """Delete memory record - identical to sync version."""
         return await self._async_data_plane.delete_memory(space_id, memory_id)
+
+    async def create_memory(self, space_id: str, request: CreateMemoryRequest) -> MemoryInfo:
+        """Create a memory record directly - identical to sync version."""
+        return await self._async_data_plane.create_memory(space_id, request)
+
+    async def update_memory(
+        self, space_id: str, memory_id: str, request: UpdateMemoryRequest
+    ) -> MemoryInfo:
+        """Update a memory record - identical to sync version."""
+        return await self._async_data_plane.update_memory(space_id, memory_id, request)
+
+    # ==================== Data Plane - Profile Memory Management (Async) ====================
+
+    async def create_profile_mem(
+        self, space_id: str, request: CreateProfileMemRequest
+    ) -> ProfileMemInfo:
+        """Create a profile memory - identical to sync version."""
+        return await self._async_data_plane.create_profile_mem(space_id, request)
+
+    async def list_profile_mems(
+        self,
+        space_id: str,
+        limit: int = 20,
+        offset: int = 0,
+        template_id: str | None = None,
+        scope: str | None = None,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> ProfileMemListResponse:
+        """List profile memories - identical to sync version."""
+        return await self._async_data_plane.list_profile_mems(
+            space_id,
+            limit,
+            offset,
+            template_id=template_id,
+            scope=scope,
+            start_time=start_time,
+            end_time=end_time,
+        )
+
+    async def get_profile_mem(self, space_id: str, profile_id: str) -> ProfileMemInfo:
+        """Get a profile memory - identical to sync version."""
+        return await self._async_data_plane.get_profile_mem(space_id, profile_id)
+
+    async def update_profile_mem(
+        self, space_id: str, profile_id: str, request: UpdateProfileMemRequest
+    ) -> ProfileMemInfo:
+        """Update profile memory values - identical to sync version."""
+        return await self._async_data_plane.update_profile_mem(space_id, profile_id, request)
+
+    async def delete_profile_mem(self, space_id: str, profile_id: str) -> None:
+        """Delete a profile memory - identical to sync version."""
+        await self._async_data_plane.delete_profile_mem(space_id, profile_id)
+
+    # ==================== Control Plane - Profile Template Management (Synchronous) ====================
+
+    def create_profile_template(
+        self, space_id: str, request: CreateProfileTemplateRequest
+    ) -> ProfileTemplateInfo:
+        """Create a profile template - identical to sync version (control plane)."""
+        self._ensure_control_plane_initialized(self.region_name)
+        return self._control_plane.create_profile_template(space_id, request)
+
+    def list_profile_templates(
+        self,
+        space_id: str,
+        limit: int = 20,
+        offset: int = 0,
+        template_id: str | None = None,
+        scope_keys: list[str] | None = None,
+    ) -> ProfileTemplateListResponse:
+        """List profile templates - identical to sync version (control plane)."""
+        self._ensure_control_plane_initialized(self.region_name)
+        return self._control_plane.list_profile_templates(
+            space_id, limit, offset, template_id=template_id, scope_keys=scope_keys
+        )
+
+    def get_profile_template(self, space_id: str, template_id: str) -> ProfileTemplateInfo:
+        """Get a profile template - identical to sync version (control plane)."""
+        self._ensure_control_plane_initialized(self.region_name)
+        return self._control_plane.get_profile_template(space_id, template_id)
+
+    def update_profile_template(
+        self, space_id: str, template_id: str, request: UpdateProfileTemplateRequest
+    ) -> ProfileTemplateInfo:
+        """Update a profile template - identical to sync version (control plane)."""
+        self._ensure_control_plane_initialized(self.region_name)
+        return self._control_plane.update_profile_template(space_id, template_id, request)
+
+    def delete_profile_template(self, space_id: str, template_id: str) -> None:
+        """Delete a profile template - identical to sync version (control plane)."""
+        self._ensure_control_plane_initialized(self.region_name)
+        self._control_plane.delete_profile_template(space_id, template_id)
 
     # ==================== Resource Management ====================
 
