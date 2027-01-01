@@ -8,6 +8,9 @@ import re
 from typing import TYPE_CHECKING, Any, NoReturn
 from urllib.parse import unquote_plus, urlsplit
 
+from .agui_input import check_input as check_input  # noqa: PLC0414 - public wire API
+from .agui_input import check_messages
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
@@ -98,29 +101,6 @@ def redact(value: Any, secrets: list[str], root: bool = True) -> Any:
     return value
 
 
-def check_input(body: dict[str, Any]) -> None:
-    if (
-        not all(isinstance(body.get(k), str) and body[k] for k in ("threadId", "runId"))
-        or not all(isinstance(body.get(k), list) for k in ("messages", "tools", "context"))
-        or not isinstance(body.get("protocolVersion", "1.0"), str)
-    ):
-        msg = "Invalid AG-UI input"
-        raise ValueError(msg)
-    for m in body["messages"]:
-        if (
-            not isinstance(m, dict)
-            or not isinstance(m.get("id"), str)
-            or m.get("role")
-            not in ("user", "assistant", "system", "developer", "tool", "activity", "reasoning")
-        ):
-            msg = "Invalid AG-UI message"
-            raise ValueError(msg)
-    for t in body["tools"]:
-        if not isinstance(t, dict) or not isinstance(t.get("name"), str):
-            msg = "Invalid AG-UI tool"
-            raise ValueError(msg)
-
-
 class RuntimeProtocolError(ValueError):
     pass
 
@@ -159,12 +139,15 @@ def _invalid_number(_: str) -> NoReturn:
     raise ValueError(msg)
 
 
-def frames(chunks: Iterable[bytes]) -> Iterator[dict[str, Any]]:
+def frames(chunks: Iterable[bytes], *, openai: bool = False) -> Iterator[dict[str, Any]]:
     frame: dict[str, str] = {}
     data: list[str] = []
     for line in lines(chunks):
         if not line:
             if data:
+                if openai and data == ["[DONE]"]:
+                    yield {"done": True}
+                    return
                 try:
                     payload = json.loads("\n".join(data), parse_constant=_invalid_number)
                 except ValueError:
@@ -181,33 +164,141 @@ def frames(chunks: Iterable[bytes]) -> Iterator[dict[str, Any]]:
             frame[key] = value
 
 
+_FIELDS = {
+    "RUN_ERROR": "message",
+    "RUN_STARTED": "threadId runId",
+    "RUN_FINISHED": "threadId runId",
+    "TEXT_MESSAGE_START": "messageId",
+    "TEXT_MESSAGE_END": "messageId",
+    "TEXT_MESSAGE_CONTENT": "messageId delta",
+    "TEXT_MESSAGE_CHUNK": "",
+    "TOOL_CALL_START": "toolCallId toolCallName",
+    "TOOL_CALL_ARGS": "toolCallId delta",
+    "TOOL_CALL_END": "toolCallId",
+    "TOOL_CALL_CHUNK": "",
+    "TOOL_CALL_RESULT": "messageId toolCallId",
+    "STATE_SNAPSHOT": "",
+    "STATE_DELTA": "",
+    "MESSAGES_SNAPSHOT": "",
+    "STEP_STARTED": "stepName",
+    "STEP_FINISHED": "stepName",
+    "CUSTOM": "name",
+    "RAW": "",
+    "REASONING_START": "messageId",
+    "REASONING_END": "messageId",
+    "REASONING_MESSAGE_START": "messageId role",
+    "REASONING_MESSAGE_END": "messageId",
+    "REASONING_MESSAGE_CONTENT": "messageId delta",
+    "REASONING_MESSAGE_CHUNK": "",
+    "REASONING_ENCRYPTED_VALUE": "entityId subtype encryptedValue",
+    "ACTIVITY_SNAPSHOT": "messageId activityType",
+    "ACTIVITY_DELTA": "messageId activityType",
+    "SUBAGENT_STARTED": "subagentRunId name",
+    "SUBAGENT_FINISHED": "subagentRunId",
+    "SUBAGENT_ERROR": "subagentRunId message",
+}
+_COUNTS = (
+    "inputTokens",
+    "outputTokens",
+    "totalTokens",
+    "reasoningTokens",
+    "cachedInputTokens",
+    "cacheWriteInputTokens",
+)
+
+
+def _usage_valid(usage: Any) -> bool:
+    return isinstance(usage, list) and all(
+        isinstance(item, dict)
+        and all(isinstance(item.get(k, ""), str) for k in ("model", "provider"))
+        and all(
+            type(item.get(k, 0)) is int and 0 <= item[k] <= 9007199254740991
+            for k in _COUNTS
+            if k in item
+        )
+        for item in usage
+    )
+
+
+def _valid_interrupt(item: Any) -> bool:
+    return (
+        isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and isinstance(item.get("reason"), str)
+        and all(
+            isinstance(item[k], str)
+            for k in ("subagentRunId", "message", "toolCallId", "expiresAt")
+            if k in item
+        )
+        and all(isinstance(item[k], dict) for k in ("responseSchema", "metadata") if k in item)
+    )
+
+
 def check_event(data: Any) -> None:
-    if not isinstance(data, dict) or not isinstance(data.get("type"), str) or not data["type"]:
-        msg = "Invalid AG-UI event"
-        raise RuntimeProtocolError(msg)
-    fields = {
-        "RUN_ERROR": ("message",),
-        "RUN_STARTED": ("threadId", "runId"),
-        "RUN_FINISHED": ("threadId", "runId"),
-        "TEXT_MESSAGE_START": ("messageId",),
-        "TEXT_MESSAGE_CONTENT": ("messageId", "delta"),
-        "TEXT_MESSAGE_END": ("messageId",),
-        "TOOL_CALL_START": ("toolCallId", "toolCallName"),
-        "TOOL_CALL_ARGS": ("toolCallId", "delta"),
-        "TOOL_CALL_END": ("toolCallId",),
-        "TOOL_CALL_RESULT": ("messageId", "toolCallId"),
-        "STEP_STARTED": ("stepName",),
-        "STEP_FINISHED": ("stepName",),
-        "CUSTOM": ("name",),
-    }
-    kind = data["type"]
-    if any(not isinstance(data.get(field), str) for field in fields.get(kind, ())):
-        msg = "Invalid AG-UI event fields"
-        raise RuntimeProtocolError(msg)
     if (
-        (kind == "STATE_DELTA" and not isinstance(data.get("delta"), list))
-        or (kind == "MESSAGES_SNAPSHOT" and not isinstance(data.get("messages"), list))
-        or (kind == "STATE_SNAPSHOT" and "snapshot" not in data)
+        not isinstance(data, dict)
+        or not isinstance(data.get("type"), str)
+        or data["type"] not in _FIELDS
     ):
-        msg = "Invalid AG-UI snapshot or delta"
-        raise RuntimeProtocolError(msg)
+        raise RuntimeProtocolError("Invalid AG-UI event")
+    kind = data["type"]
+    if any(not isinstance(data.get(k), str) for k in _FIELDS[kind].split()):
+        raise RuntimeProtocolError("Invalid AG-UI event fields")
+    if any(
+        k in data and not isinstance(data[k], str)
+        for k in (
+            "subagentRunId",
+            "parentRunId",
+            "protocolVersion",
+            "parentMessageId",
+            "parentSubagentRunId",
+            "parentToolCallId",
+        )
+    ):
+        raise RuntimeProtocolError("Invalid AG-UI identifier")
+    if kind.endswith("_CHUNK") and any(
+        k in data and not isinstance(data[k], str)
+        for k in ("messageId", "delta", "toolCallId", "toolCallName", "name")
+    ):
+        raise RuntimeProtocolError("Invalid AG-UI chunk")
+    if (
+        (kind == "CUSTOM" and "value" not in data)
+        or (kind == "RAW" and "event" not in data)
+        or (kind == "STATE_DELTA" and not isinstance(data.get("delta"), list))
+        or (kind == "STATE_SNAPSHOT" and "snapshot" not in data)
+        or (kind == "ACTIVITY_SNAPSHOT" and not isinstance(data.get("content"), dict))
+        or (kind == "ACTIVITY_DELTA" and not isinstance(data.get("patch"), list))
+        or (kind == "TOOL_CALL_RESULT" and not isinstance(data.get("content"), (str, list)))
+        or (kind == "REASONING_MESSAGE_START" and data.get("role") != "reasoning")
+        or (
+            kind == "REASONING_ENCRYPTED_VALUE"
+            and data.get("subtype") not in ("message", "tool-call")
+        )
+        or (
+            kind in ("TEXT_MESSAGE_START", "TEXT_MESSAGE_CHUNK")
+            and data.get("role", "assistant") not in ("developer", "system", "assistant", "user")
+        )
+        or ("usage" in data and not _usage_valid(data["usage"]))
+        or ("metadata" in data and not isinstance(data["metadata"], dict))
+        or ("timestamp" in data and type(data["timestamp"]) is not int)
+    ):
+        raise RuntimeProtocolError("Invalid AG-UI event payload")
+    if kind == "MESSAGES_SNAPSHOT":
+        try:
+            check_messages(data.get("messages"))
+        except ValueError:
+            raise RuntimeProtocolError("Invalid AG-UI messages") from None
+    if kind == "RUN_FINISHED" and "outcome" in data:
+        outcome = data["outcome"]
+        if not isinstance(outcome, dict) or outcome.get("type") not in (
+            "success",
+            "cancelled",
+            "interrupt",
+        ):
+            raise RuntimeProtocolError("Invalid AG-UI run outcome")
+        if outcome["type"] == "interrupt" and (
+            not isinstance(outcome.get("interrupts"), list)
+            or not outcome["interrupts"]
+            or not all(_valid_interrupt(item) for item in outcome["interrupts"])
+        ):
+            raise RuntimeProtocolError("Invalid AG-UI interrupts")

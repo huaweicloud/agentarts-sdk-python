@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from agentarts.sdk.service.http_client import RequestResult
 
 from agentarts.sdk.service.http_client import APIException, SignMode
+from agentarts.sdk.utils.agui_input import attach_sequence
 from agentarts.sdk.utils.protocol_wire import (
     RuntimeProtocolError,
     RuntimeStreamError,
@@ -27,12 +28,20 @@ class ProtocolStream(AbstractContextManager, Iterator[dict[str, Any]]):
     """Closeable iterator. Use a with block if consumption may end early."""
 
     def __init__(
-        self, result: RequestResult, run: tuple[str, str] | None, secrets: list[str]
+        self,
+        result: RequestResult,
+        run: tuple[str, str] | None,
+        after: int,
+        *,
+        openai: bool = False,
+        secrets: list[str] | None = None,
     ) -> None:
         self.result = result
         self.run = run
-        self.secrets = secrets
-        self.frames = frames(result.iter_bytes())
+        self.sequence = after
+        self.openai = openai
+        self.secrets = secrets or []
+        self.frames = frames(result.iter_bytes(), openai=openai)
         self.closed = False
 
     def __exit__(self, *exc: object) -> None:
@@ -48,11 +57,32 @@ class ProtocolStream(AbstractContextManager, Iterator[dict[str, Any]]):
             raise StopIteration
         try:
             frame = next(self.frames)
+            if frame.get("done"):
+                self.close()
+                raise StopIteration
             data = frame["data"]
             if self.run is None:
-                if frame["event"] == "chat.error":
-                    frame["data"] = redact(data, self.secrets)
-                return frame
+                if not self.openai:
+                    if frame["event"] == "chat.error":
+                        frame["data"] = redact(data, self.secrets)
+                    return frame
+                if isinstance(data, dict) and "error" in data:
+                    raise RuntimeStreamError("Chat completion failed")
+                if (
+                    not isinstance(data, dict)
+                    or data.get("object") != "chat.completion.chunk"
+                    or not isinstance(data.get("choices"), list)
+                ):
+                    raise RuntimeProtocolError("Invalid Chat Completions chunk")
+                return data
+            raw = frame.get("id", "")
+            if not re.fullmatch("[0-9]{1,19}", raw) or not self.sequence < int(raw) < 2**63:
+                raise RuntimeProtocolError("Invalid AG-UI event sequence")
+            if self.sequence == -1 and (
+                raw != "0" or not isinstance(data, dict) or data.get("type") != "RUN_STARTED"
+            ):
+                raise RuntimeProtocolError("Missing initial RUN_STARTED")
+            self.sequence = int(raw)
             check_event(data)
             kind = data["type"]
             if (
@@ -66,14 +96,19 @@ class ProtocolStream(AbstractContextManager, Iterator[dict[str, Any]]):
                 raise RuntimeProtocolError(msg)
             if kind in ("RUN_FINISHED", "RUN_ERROR"):
                 self.close()
-            return cast("dict[str, Any]", data)
+            return {"id": self.sequence, "data": data}
         except StopIteration:
+            if self.closed or (self.run is None and not self.openai):
+                self.close()
+                raise
             self.close()
-            if self.run:
-                msg = "AG-UI stream ended before a terminal event"
-                raise RuntimeStreamError(msg) from None
-            raise
-        except RuntimeProtocolError:
+            msg = (
+                "AG-UI stream ended before a terminal event"
+                if self.run
+                else "Chat stream ended before [DONE]"
+            )
+            raise RuntimeStreamError(msg) from None
+        except (RuntimeProtocolError, RuntimeStreamError):
             self.close()
             raise
         except Exception:
@@ -94,41 +129,45 @@ class RuntimeProtocols:
         def _data(self, method: str, path: str, **kwargs: Any) -> RequestResult: ...
 
     def invoke_agui(
-        self, runtime_name: str, session_id: str, body: dict, **options: Any
+        self, agent_name: str, session_id: str, body: dict, **options: Any
     ) -> ProtocolStream:
-        """Send a RunAgentInput. RUN_ERROR is delivered as the last event."""
+        """Yield AG-UI envelopes with integer id and JSON data, including terminal errors."""
         return cast(
-            "ProtocolStream", self._protocol(runtime_name, session_id, "ag-ui", body, **options)
+            "ProtocolStream", self._protocol(agent_name, session_id, "ag-ui", body, **options)
         )
 
+    def stop_agui(self, agent_name: str, session_id: str, body: dict, **options: Any) -> None:
+        """Stop a run by threadId and runId. A successful response is empty."""
+        self._protocol(agent_name, session_id, "stop", body, **options)
+
     def invoke_chat(
-        self, runtime_name: str, session_id: str, body: dict, **options: Any
+        self, agent_name: str, session_id: str, body: dict, **options: Any
     ) -> ProtocolStream:
         """Start a turn or submit an answer to a pending question."""
         return cast(
             "ProtocolStream",
-            self._protocol(runtime_name, session_id, "completions", body, **options),
+            self._protocol(agent_name, session_id, "completions", body, **options),
         )
 
     def invoke_chat_playground(
-        self, runtime_name: str, session_id: str, body: dict, **options: Any
+        self, agent_name: str, session_id: str, body: dict, **options: Any
     ) -> ProtocolStream:
         """Apply configuration to one Playground turn."""
         return cast(
             "ProtocolStream",
-            self._protocol(runtime_name, session_id, "playground", body, **options),
+            self._protocol(agent_name, session_id, "playground", body, **options),
         )
 
     def invoke_chat_interrupt(
-        self, runtime_name: str, session_id: str, body: dict | None = None, **options: Any
+        self, agent_name: str, session_id: str, body: dict | None = None, **options: Any
     ) -> dict:
         """Control the active turn. An omitted body requests cancellation."""
         return cast(
-            "dict[str, Any]", self._protocol(runtime_name, session_id, "interrupt", body, **options)
+            "dict[str, Any]", self._protocol(agent_name, session_id, "interrupt", body, **options)
         )
 
     def show_chat_history(
-        self, runtime_name: str, session_id: str, *, page_idx: int | None = None, **options: Any
+        self, agent_name: str, session_id: str, *, page_idx: int | None = None, **options: Any
     ) -> ProtocolStream:
         """Read a page including the history.message status frame."""
         if page_idx is not None and (type(page_idx) is not int or not 1 <= page_idx <= 10000):
@@ -136,28 +175,38 @@ class RuntimeProtocols:
             raise ValueError(msg)
         return cast(
             "ProtocolStream",
-            self._protocol(runtime_name, session_id, "history", None, page_idx=page_idx, **options),
+            self._protocol(agent_name, session_id, "history", None, page_idx=page_idx, **options),
+        )
+
+    def invoke_openai_chat(
+        self, agent_name: str, session_id: str, body: dict, **options: Any
+    ) -> ProtocolStream | dict:
+        """Return a completion or a closeable iterator of OpenAI chunks."""
+        return cast(
+            "ProtocolStream | dict",
+            self._protocol(agent_name, session_id, "openai", body, **options),
         )
 
     def _protocol(
         self,
-        runtime: str,
+        agent_name: str,
         session: str,
         op: str,
         body: dict[str, Any] | None,
         *,
         user_id: str | None = None,
+        channel_id: str | None = None,
         bearer_token: str | None = None,
         timeout: float | None = None,
         endpoint: str | None = None,
         page_idx: int | None = None,
-    ) -> ProtocolStream | dict[str, Any]:
+    ) -> ProtocolStream | dict[str, Any] | None:
         from agentarts.sdk.runtime.model import SESSION_HEADER, USER_ID_HEADER
 
-        if not isinstance(runtime, str) or not re.fullmatch(
-            "[a-z][a-z0-9-]{0,46}[a-z0-9]", runtime
+        if not isinstance(agent_name, str) or not re.fullmatch(
+            "[a-z][a-z0-9-]{0,46}[a-z0-9]", agent_name
         ):
-            msg = "Invalid runtime name"
+            msg = "Invalid agent name"
             raise ValueError(msg)
         if not isinstance(session, str) or not re.fullmatch("[A-Za-z0-9_-]{1,64}", session):
             msg = "Invalid session ID"
@@ -165,11 +214,19 @@ class RuntimeProtocols:
         if not self._data_base:
             msg = "Missing data endpoint"
             raise ValueError(msg)
-        stream = op != "interrupt"
-        headers = {
-            SESSION_HEADER: session,
-            "Accept": "text/event-stream" if stream else "application/json",
-        }
+        stream = op not in ("interrupt", "stop", "openai") or (
+            isinstance(body, dict) and op == "openai" and body.get("stream") is True
+        )
+        headers = {"Accept": "text/event-stream" if stream else "application/json"}
+        headers[SESSION_HEADER] = session
+        if channel_id is not None:
+            if (
+                op not in ("ag-ui", "stop")
+                or not isinstance(channel_id, str)
+                or not re.fullmatch(r"[^\x00-\x1f\x7f]{1,64}", channel_id)
+            ):
+                raise ValueError("Invalid AG-UI channel")
+            headers["X-Channel-Id"] = channel_id
         if user_id is not None:
             if not isinstance(user_id, str) or not re.fullmatch("[A-Za-z0-9_-]{1,128}", user_id):
                 msg = "Invalid user ID"
@@ -191,14 +248,45 @@ class RuntimeProtocols:
                 raise ValueError(msg)
             headers["Content-Type"] = "application/json"
         run = None
-        secrets: list[str] = []
-        if op == "ag-ui":
+        after = -1
+        params: dict[str, Any] = {}
+        if op == "history" and page_idx is not None:
+            params["page_idx"] = page_idx
+        if endpoint is not None:
+            params["endpoint"] = endpoint
+        path = f"/v1/chat/{op}"
+        secrets = [token] if token else []
+        if op in ("ag-ui", "stop"):
             assert body is not None
-            body = dict(body)
-            if body.get("protocolVersion") is None:
-                body["protocolVersion"] = "1.0"
-            check_input(body)
-            run = body["threadId"], body["runId"]
+            thread = body.get("threadId")
+            if (
+                not isinstance(thread, str)
+                or thread != session
+                or not isinstance(body.get("runId"), str)
+                or not re.fullmatch(r"[^\x00-\x1f\x7f]{1,128}", body["runId"])
+            ):
+                raise ValueError("AG-UI threadId must match session_id and runId is required")
+            path = "/ag-ui/agent"
+            if op == "stop":
+                path += "/stop"
+            else:
+                check_input(body.copy())
+                run = thread, body["runId"]
+                cursor = attach_sequence(body)
+                if cursor is not None:
+                    after = cursor
+        elif op == "openai":
+            from agentarts.sdk.runtime._openai_chat import validate
+
+            path = "/openai/v1/chat/completions"
+            assert body is not None
+            validate(body)
+        elif (
+            op == "interrupt"
+            and body is not None
+            and body.get("intent", "cancel") not in ("cancel", "supplement", "pause", "resume")
+        ):
+            raise ValueError("Invalid interrupt intent")
         data = (
             json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
             if body is not None
@@ -206,18 +294,12 @@ class RuntimeProtocols:
         )
         if op == "playground":
             assert data is not None
-            secrets = playground(json.loads(data))
-        params: dict[str, Any] = {}
-        if op == "ag-ui" and endpoint is not None:
-            params["endpoint"] = endpoint
-        if op == "history" and page_idx is not None:
-            params["page_idx"] = page_idx
+            secrets.extend(playground(json.loads(data)))
         if timeout is None:
-            timeout = self._timeout if op in ("history", "interrupt") else 900
-        path = "/ag-ui" if run else f"/v1/chat/{op}"
+            timeout = self._timeout if op in ("history", "interrupt", "stop") else 900
         result = self._data(
             "GET" if op == "history" else "POST",
-            f"/runtimes/{runtime}/invocations{path}",
+            f"/agents/{agent_name}/invocations{path}",
             headers=headers,
             params=params,
             data=data,
@@ -250,16 +332,24 @@ class RuntimeProtocols:
                 ):
                     reason = "Expected text/event-stream"
                     raise RuntimeProtocolError(reason)
-                return ProtocolStream(result, run, secrets)
+                return ProtocolStream(result, run, after, openai=op == "openai", secrets=secrets)
+            if op == "stop":
+                if result.status_code != 204:
+                    raise RuntimeProtocolError("Expected HTTP 204")
+                result.close()
+                return None
             response = result.data
-            if (
-                result.streaming
-                or not isinstance(response, dict)
-                or type(response.get("ok")) is not bool
-                or not isinstance(response.get("request_id"), str)
+            if result.streaming or not isinstance(response, dict):
+                raise RuntimeProtocolError("Unexpected response object")
+            if op == "interrupt":
+                if type(response.get("ok")) is not bool or not isinstance(
+                    response.get("request_id"), str
+                ):
+                    raise RuntimeProtocolError("Invalid interrupt response")
+            elif response.get("object") != "chat.completion" or not isinstance(
+                response.get("choices"), list
             ):
-                reason = "Invalid interrupt response"
-                raise RuntimeProtocolError(reason)
+                raise RuntimeProtocolError("Invalid Chat Completions response")
             result.close()
             return response
         except Exception:
