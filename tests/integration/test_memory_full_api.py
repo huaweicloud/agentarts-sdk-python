@@ -18,6 +18,7 @@ explicitly and again by the space cascade.
 from __future__ import annotations
 
 import pytest
+from uuid import uuid4
 
 from agentarts.sdk import MemoryClient
 from agentarts.sdk.memory import (
@@ -64,8 +65,10 @@ def actor_id(run_id) -> str:
 
 class TestSessionExtensions:
     def test_session_auth_and_scope_round_trip(self, data_client, memory_space, actor_id):
-        # enable_session_auth may be rejected on domains where session auth is
-        # not enabled — then retry without it and only assert scope/meta.
+        # enable_session_auth is rejected with a domain-level 400 on spaces whose
+        # domain has session auth disabled. That specific rejection is itself
+        # proof that enable_session_auth=True reached the backend — only it may
+        # fall back to the unauthenticated path; anything else must fail loud.
         try:
             session = data_client.create_memory_session(
                 space_id=memory_space.id,
@@ -74,7 +77,11 @@ class TestSessionExtensions:
                 scope={"actor_id": actor_id},
                 enable_session_auth=True,
             )
-        except Exception:
+            # TODO(domain): assert session.api_key once the domain enables
+            # session auth; the create response must carry it when requested.
+        except MemoryAPIException as e:
+            if "session auth is not enabled" not in str(e):
+                raise
             session = data_client.create_memory_session(
                 space_id=memory_space.id,
                 actor_id=actor_id,
@@ -183,7 +190,10 @@ class TestMemoryRecordLifecycle:
                     strategy_id = candidate
                     break
         if strategy_id is None:
-            pytest.skip("space info carries no strategy id for create_memory")
+            pytest.fail(
+                "space info carries no strategy id for create_memory — "
+                "backend response shape changed?"
+            )
 
         created = data_client.create_memory(
             memory_space.id,
@@ -233,18 +243,19 @@ class TestMemoryRecordLifecycle:
             )
             return any(r["record"].get("id") == created.id for r in resp.results)
 
-        try:
-            wait_for(
-                _hit,
-                timeout=int(os.getenv("AGENTARTS_TEST_MEMORY_WAIT", "45")),
-                interval=5,
-            )
-        except TimeoutError:
-            pytest.skip("created memory not yet searchable (vector index lag)")
+        # A recall timeout must fail the test, not skip it green: an unverified
+        # recall path is a real regression signal.
+        wait_for(
+            _hit,
+            timeout=int(os.getenv("AGENTARTS_TEST_MEMORY_WAIT", "45")),
+            interval=5,
+            desc="created memory recalled by search",
+        )
 
         data_client.delete_memory(memory_space.id, created.id)
-        with pytest.raises(MemoryAPIException):
+        with pytest.raises(MemoryAPIException) as excinfo:
             data_client.get_memory(memory_space.id, created.id)
+        assert excinfo.value.status_code == 404
 
 
 # --------------------------------------------------------------------------- #
@@ -334,8 +345,9 @@ class TestProfileLifecycle:
         assert (updated_profile.schema or [])[1].value == "concise"
 
         data_client.delete_profile_mem(memory_space.id, profile.profile_id)
-        with pytest.raises(MemoryAPIException):
+        with pytest.raises(MemoryAPIException) as excinfo:
             data_client.get_profile_mem(memory_space.id, profile.profile_id)
+        assert excinfo.value.status_code == 404
 
         # ---- template teardown: disable, then delete ----
         disabled = control_client.update_profile_template(
@@ -365,7 +377,10 @@ class TestMemoryListFilterForwarding:
                     strategy_id = candidate
                     break
         if strategy_id is None:
-            pytest.skip("space info carries no strategy id for create_memory")
+            pytest.fail(
+                "space info carries no strategy id for create_memory — "
+                "backend response shape changed?"
+            )
 
         created_ids = []
         for i in range(2):
@@ -431,6 +446,92 @@ class TestMemoryListFilterForwarding:
                 data_client.delete_memory(memory_space.id, memory_id)
 
 
+class TestScopeFilterForwarding:
+    """Negative scope forwarding: a legal key with an impossible value must
+    filter the results to empty. If the SDK dropped the scope parameter the
+    results would stay non-empty — the non-empty -> empty contrast proves the
+    parameter reaches the backend on both search and list paths."""
+
+    def test_scope_filters_results_to_empty(self, data_client, memory_space, actor_id):
+        space = data_client.get_space(memory_space.id)
+        strategy_id = None
+        for item in space.memory_strategies_builtin or []:
+            if isinstance(item, dict):
+                candidate = item.get("id") or item.get("strategy_id")
+                if candidate:
+                    strategy_id = candidate
+                    break
+        if strategy_id is None:
+            pytest.fail(
+                "space info carries no strategy id for create_memory — "
+                "backend response shape changed?"
+            )
+
+        created = data_client.create_memory(
+            memory_space.id,
+            CreateMemoryRequest(
+                content="scope forwarding marker: user prefers Java",
+                strategy_type="semantic",
+                strategy_id=strategy_id,
+                actor_id=actor_id,
+            ),
+        )
+        from tests.integration._helpers import wait_for
+
+        try:
+            impossible_scope = {"actor_id": f"no-such-actor-{uuid4().hex[:8]}"}
+
+            # Baseline without scope: the record is visible on both paths
+            # (search recall is eventually consistent — poll briefly).
+            wait_for(
+                lambda: any(
+                    r["record"].get("id") == created.id
+                    for r in data_client.search_memories(
+                        memory_space.id,
+                        MemorySearchFilter(query="Java", actor_id=actor_id, top_k=10),
+                    ).results
+                ),
+                timeout=30,
+                interval=2,
+                desc="baseline search recall without scope",
+            )
+            # list_memories is read-after-write eventually consistent — poll
+            # the baseline here too, otherwise the lag flakes this assertion.
+            wait_for(
+                lambda: any(
+                    item.id == created.id
+                    for item in data_client.list_memories(
+                        memory_space.id, filters=MemoryListFilter(actor_id=actor_id)
+                    ).items
+                ),
+                timeout=30,
+                interval=2,
+                desc="baseline list visibility without scope",
+            )
+
+            # With the impossible scope value the record must disappear on
+            # both paths (scope mismatch filters it out).
+            scoped_search = data_client.search_memories(
+                memory_space.id,
+                MemorySearchFilter(
+                    query="Java", actor_id=actor_id, top_k=10, scope=impossible_scope
+                ),
+            )
+            assert not any(
+                r["record"].get("id") == created.id for r in scoped_search.results
+            ), "search scope filter did not exclude the scope-mismatched record"
+
+            scoped_list = data_client.list_memories(
+                memory_space.id,
+                filters=MemoryListFilter(actor_id=actor_id, scope=impossible_scope),
+            )
+            assert not any(
+                item.id == created.id for item in scoped_list.items
+            ), "list scope filter did not exclude the scope-mismatched record"
+        finally:
+            data_client.delete_memory(memory_space.id, created.id)
+
+
 # --------------------------------------------------------------------------- #
 # AsyncMemoryClient full API surface (async transport path)
 # --------------------------------------------------------------------------- #
@@ -448,7 +549,10 @@ class TestAsyncFullApi:
                     strategy_id = candidate
                     break
         if strategy_id is None:
-            pytest.skip("space info carries no strategy id for create_memory")
+            pytest.fail(
+                "space info carries no strategy id for create_memory — "
+                "backend response shape changed?"
+            )
 
         async with AsyncMemoryClient(api_key=memory_space.api_key) as client:
             created = await client.create_memory(
@@ -474,8 +578,9 @@ class TestAsyncFullApi:
             assert updated.content == "async marker: user prefers Zig"
 
             await client.delete_memory(memory_space.id, created.id)
-            with pytest.raises(MemoryAPIException):
+            with pytest.raises(MemoryAPIException) as excinfo:
                 await client.get_memory(memory_space.id, created.id)
+            assert excinfo.value.status_code == 404
 
     @pytest.mark.asyncio
     async def test_async_profile_mem_and_cursor(self, memory_space, actor_id):
@@ -526,8 +631,9 @@ class TestAsyncFullApi:
                 assert (updated.schema or [])[0].value == "go"
 
                 await client.delete_profile_mem(memory_space.id, profile.profile_id)
-                with pytest.raises(MemoryAPIException):
+                with pytest.raises(MemoryAPIException) as excinfo:
                     await client.get_profile_mem(memory_space.id, profile.profile_id)
+                assert excinfo.value.status_code == 404
 
                 # async cursor pagination on the message path as well
                 session = await client.create_memory_session(
