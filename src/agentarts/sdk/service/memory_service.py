@@ -40,8 +40,14 @@ class AuthenticationStrategy(ABC):
     def get_endpoint_type(self) -> str:
         """Get endpoint type."""
 
-    def sign_request(self, method: str, url: str, headers: dict[str, str],
-                     body: bytes | None = None, params: dict[str, Any] | None = None) -> dict[str, str]:
+    def sign_request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, str]:
         """
         Sign the HTTP request. Override in subclasses that need signing.
 
@@ -68,7 +74,9 @@ class DataPlaneAuthenticationStrategy(AuthenticationStrategy):
     def setup_credentials(self, region_name: str):
         """Data plane does not require AK/SK credentials."""
         self.credentials = None
-        logger.info("Data plane endpoint: credentials will be handled via HUAWEICLOUD_SDK_MEMORY_API_KEY in headers")
+        logger.info(
+            "Data plane endpoint: credentials will be handled via HUAWEICLOUD_SDK_MEMORY_API_KEY in headers"
+        )
 
     def setup_session_hooks(self, session: requests.Session):
         """Data plane does not require special session hooks."""
@@ -86,9 +94,7 @@ class DataPlaneAuthenticationStrategy(AuthenticationStrategy):
                 "API Key is required for data plane operations. "
                 "Either pass api_key parameter or set HUAWEICLOUD_SDK_MEMORY_API_KEY environment variable."
             )
-            raise ValueError(
-                msg
-            )
+            raise ValueError(msg)
         headers["Authorization"] = f"Bearer {api_key}"
 
         if hasattr(self, "client_request_id"):
@@ -123,18 +129,14 @@ class ControlPlaneAuthenticationStrategy(AuthenticationStrategy):
                 f"Install it with: pip install huaweicloudsdkcore>=3.1.0. "
                 f"Error: {e}"
             )
-            raise ValueError(
-                msg
-            )
+            raise ValueError(msg)
         except Exception as e:
             msg = (
                 f"Failed to load AK/SK credentials for control plane. "
                 f"Please set HUAWEICLOUD_SDK_AK and HUAWEICLOUD_SDK_SK environment variables. "
                 f"Error: {e}"
             )
-            raise ValueError(
-                msg
-            )
+            raise ValueError(msg)
 
     def setup_session_hooks(self, session: requests.Session):
         """Setup control plane authentication hooks."""
@@ -153,8 +155,14 @@ class ControlPlaneAuthenticationStrategy(AuthenticationStrategy):
     def get_endpoint_type(self) -> str:
         return "control"
 
-    def sign_request(self, method: str, url: str, headers: dict[str, str],
-                     body: bytes | None = None, params: dict[str, Any] | None = None) -> dict[str, str]:
+    def sign_request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, str]:
         """
         Sign the HTTP request using SDK-HMAC-SHA256 algorithm.
 
@@ -195,14 +203,14 @@ class MemoryHttpService:
     """
 
     def __init__(
-            self,
-            region_name: str | None = None,
-            endpoint: str | None = None,
-            endpoint_type: str = "control",
-            timeout: int = 30,
-            api_key: str | None = None,
-            verify_ssl: bool | str = True,
-            enable_signing: bool | None = None,
+        self,
+        region_name: str | None = None,
+        endpoint: str | None = None,
+        endpoint_type: str = "control",
+        timeout: int = 30,
+        api_key: str | None = None,
+        verify_ssl: bool | str = True,
+        enable_signing: bool | None = None,
     ):
         """Initialize Memory HTTP service with region and authentication strategy.
 
@@ -231,7 +239,7 @@ class MemoryHttpService:
         self._endpoint_type = endpoint_type
 
         if enable_signing is None:
-            self._enable_signing = (endpoint_type == "control")
+            self._enable_signing = endpoint_type == "control"
         else:
             self._enable_signing = enable_signing
 
@@ -263,19 +271,17 @@ class MemoryHttpService:
     def _get_base_url(self, space_id: str | None = None) -> str:
         """Get base URL based on authentication strategy."""
         return get_memory_endpoint(
-            self._auth_strategy.get_endpoint_type(),
-            self.region_name,
-            space_id
+            self._auth_strategy.get_endpoint_type(), self.region_name, space_id
         )
 
     def _make_request(
-            self,
-            method: str,
-            path: str,
-            params: dict[str, Any] | None = None,
-            data: str | dict[str, Any] | None = None,
-            headers: dict[str, str] | None = None,
-            space_id: str | None = None
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+        data: str | dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        space_id: str | None = None,
     ) -> Any:
         """Make an HTTP request to the Memory API.
 
@@ -306,6 +312,7 @@ class MemoryHttpService:
         if data is not None:
             if isinstance(data, dict):
                 import json
+
                 json_data = data
                 body_bytes = json.dumps(data).encode("utf-8")
             else:
@@ -330,10 +337,14 @@ class MemoryHttpService:
                 data=text_data,
                 headers=final_headers,
                 verify=self.verify_ssl,
-                timeout=self.timeout
+                timeout=self.timeout,
             )
 
             if response.status_code in {200, 201}:
+                # Some endpoints (e.g. delete profile template) answer 200 with
+                # an empty body — treat that as an empty result, not a parse error.
+                if not response.text or not response.text.strip():
+                    return {}
                 if response.headers.get("content-type", "").startswith("application/json"):
                     try:
                         return response.json()
@@ -356,9 +367,7 @@ class MemoryHttpService:
                 error_msg = response.text or f"HTTP {response.status_code}"
 
             raise MemoryAPIException(
-                status_code=response.status_code,
-                error_code=error_code,
-                error_msg=error_msg
+                status_code=response.status_code, error_code=error_code, error_msg=error_msg
             )
 
         except Exception as e:
@@ -445,28 +454,35 @@ class MemoryHttpService:
             Created session information
         """
         return self._make_request(
-            method="POST",
-            path=f"/v1/core/spaces/{space_id}/sessions",
-            data=data,
-            space_id=space_id
+            method="POST", path=f"/v1/core/spaces/{space_id}/sessions", data=data, space_id=space_id
         )
 
-    def list_sessions(self, space_id: str, actor_id: str | None = None,
-                      limit: int | None = None, offset: int | None = None) -> dict[str, Any]:
+    def list_sessions(
+        self,
+        space_id: str,
+        actor_id: str | None = None,
+        session_ids: list[str] | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> dict[str, Any]:
         """List sessions in a space.
 
         Args:
             space_id: Space ID
             actor_id: Filter by Actor ID (optional)
+            session_ids: Filter by session IDs (optional, comma-joined multi-value,
+                at most 100 server-side)
             limit: Page size (1-20, default 20)
             offset: Pagination offset (default 0)
 
         Returns:
             dict containing items, total, limit, offset
         """
-        params = {}
+        params: dict[str, Any] = {}
         if actor_id is not None:
             params["actor_id"] = actor_id
+        if session_ids:
+            params["session_id"] = ",".join(session_ids)
         if limit is not None:
             params["limit"] = limit
         if offset is not None:
@@ -476,7 +492,7 @@ class MemoryHttpService:
             method="GET",
             path=f"/v1/core/spaces/{space_id}/sessions",
             params=params,
-            space_id=space_id
+            space_id=space_id,
         )
 
     def get_session(self, space_id: str, session_id: str) -> dict[str, Any]:
@@ -492,7 +508,7 @@ class MemoryHttpService:
         return self._make_request(
             method="GET",
             path=f"/v1/core/spaces/{space_id}/sessions/{session_id}",
-            space_id=space_id
+            space_id=space_id,
         )
 
     def delete_session(self, space_id: str, session_id: str) -> None:
@@ -505,15 +521,10 @@ class MemoryHttpService:
         self._make_request(
             method="DELETE",
             path=f"/v1/core/spaces/{space_id}/sessions/{session_id}",
-            space_id=space_id
+            space_id=space_id,
         )
 
-    def add_messages(
-            self,
-            space_id: str,
-            session_id: str,
-            data: dict[str, Any]
-    ) -> dict[str, Any]:
+    def add_messages(self, space_id: str, session_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Add messages to a session.
 
         Args:
@@ -528,16 +539,16 @@ class MemoryHttpService:
             method="POST",
             path=f"/v1/core/spaces/{space_id}/sessions/{session_id}/messages",
             data=data,
-            space_id=space_id
+            space_id=space_id,
         )
 
     def list_messages(
-            self,
-            space_id: str,
-            session_id: str | None = None,
-            limit: int = 10,
-            offset: int = 0,
-            filters: dict[str, Any] | None = None
+        self,
+        space_id: str,
+        session_id: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+        filters: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """List messages in a space or session.
 
@@ -563,18 +574,9 @@ class MemoryHttpService:
 
         path = f"/v1/core/spaces/{space_id}/sessions/{session_id}/messages"
 
-        return self._make_request(
-            method="GET",
-            path=path,
-            params=params,
-            space_id=space_id
-        )
+        return self._make_request(method="GET", path=path, params=params, space_id=space_id)
 
-    def search_memories(
-            self,
-            space_id: str,
-            data: dict[str, Any]
-    ) -> dict[str, Any]:
+    def search_memories(self, space_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Search memories in a space.
 
         Args:
@@ -588,7 +590,7 @@ class MemoryHttpService:
             method="POST",
             path=f"/v1/core/spaces/{space_id}/memories/search",
             data=data,
-            space_id=space_id
+            space_id=space_id,
         )
 
     def get_memory(self, space_id: str, memory_id: str) -> dict[str, Any]:
@@ -602,9 +604,7 @@ class MemoryHttpService:
             Memory item information
         """
         return self._make_request(
-            method="GET",
-            path=f"/v1/core/spaces/{space_id}/memories/{memory_id}",
-            space_id=space_id
+            method="GET", path=f"/v1/core/spaces/{space_id}/memories/{memory_id}", space_id=space_id
         )
 
     def create_memory(self, space_id: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -618,18 +618,10 @@ class MemoryHttpService:
             Created memory item information
         """
         return self._make_request(
-            method="POST",
-            path=f"/v1/core/spaces/{space_id}/memories",
-            data=data,
-            space_id=space_id
+            method="POST", path=f"/v1/core/spaces/{space_id}/memories", data=data, space_id=space_id
         )
 
-    def update_memory(
-            self,
-            space_id: str,
-            memory_id: str,
-            data: dict[str, Any]
-    ) -> dict[str, Any]:
+    def update_memory(self, space_id: str, memory_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Update a memory item.
 
         Args:
@@ -644,7 +636,7 @@ class MemoryHttpService:
             method="PUT",
             path=f"/v1/core/spaces/{space_id}/memories/{memory_id}",
             data=data,
-            space_id=space_id
+            space_id=space_id,
         )
 
     def delete_memory(self, space_id: str, memory_id: str) -> dict[str, Any]:
@@ -657,7 +649,7 @@ class MemoryHttpService:
         return self._make_request(
             method="DELETE",
             path=f"/v1/core/spaces/{space_id}/memories/{memory_id}",
-            space_id=space_id
+            space_id=space_id,
         )
 
     def get_message(self, space_id: str, session_id: str, message_id: str) -> dict[str, Any]:
@@ -674,11 +666,16 @@ class MemoryHttpService:
         return self._make_request(
             method="GET",
             path=f"/v1/core/spaces/{space_id}/sessions/{session_id}/messages/{message_id}",
-            space_id=space_id
+            space_id=space_id,
         )
 
-    def list_memories(self, space_id: str, limit: int | None = None, offset: int | None = None,
-                      filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    def list_memories(
+        self,
+        space_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """List all memories in a space.
 
         Args:
@@ -703,8 +700,11 @@ class MemoryHttpService:
                 "actor_id": "actor_id",
                 "assistant_id": "assistant_id",
                 "session_id": "session_id",
+                "memory_type": "memory_type",
                 "start_time": "start_time",
-                "end_time": "end_time"
+                "end_time": "end_time",
+                "sort_by": "sort_by",
+                "sort_order": "sort_order",
             }
 
             for filter_key, param_key in filter_mappings.items():
@@ -723,8 +723,209 @@ class MemoryHttpService:
                     msg = f"scope filter must be a dict or JSON string, got {type(scope_val).__name__}"
                     raise TypeError(msg)
 
-        return self._make_request(method="GET", path=f"/v1/core/spaces/{space_id}/memories", params=params,
-                                  space_id=space_id)
+        return self._make_request(
+            method="GET",
+            path=f"/v1/core/spaces/{space_id}/memories",
+            params=params,
+            space_id=space_id,
+        )
+
+    # ---------------- Profile memories (data plane) ---------------- #
+
+    def create_profile_mem(self, space_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Create a profile memory from a template.
+
+        Args:
+            space_id: Space ID
+            data: Creation data (template_id, scope, schema)
+
+        Returns:
+            Created profile memory information
+        """
+        return self._make_request(
+            method="POST", path=f"/v1/core/spaces/{space_id}/profiles", data=data, space_id=space_id
+        )
+
+    def list_profile_mems(
+        self,
+        space_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """List profile memories in a space.
+
+        Args:
+            space_id: Space ID
+            limit: Page size (1-100, default 20)
+            offset: Pagination offset (default 0)
+            filters: Optional template_id / scope / start_time / end_time filters
+
+        Returns:
+            dict containing items, size, total
+        """
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        if filters:
+            for key in ("template_id", "scope", "start_time", "end_time"):
+                if filters.get(key) is not None:
+                    params[key] = filters[key]
+
+        return self._make_request(
+            method="GET",
+            path=f"/v1/core/spaces/{space_id}/profiles",
+            params=params,
+            space_id=space_id,
+        )
+
+    def get_profile_mem(self, space_id: str, profile_id: str) -> dict[str, Any]:
+        """Get a profile memory by ID.
+
+        Args:
+            space_id: Space ID
+            profile_id: Profile memory ID
+
+        Returns:
+            Profile memory information
+        """
+        return self._make_request(
+            method="GET",
+            path=f"/v1/core/spaces/{space_id}/profiles/{profile_id}",
+            space_id=space_id,
+        )
+
+    def update_profile_mem(
+        self, space_id: str, profile_id: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Update profile memory attribute values.
+
+        Args:
+            space_id: Space ID
+            profile_id: Profile memory ID
+            data: Update data (schema)
+
+        Returns:
+            Updated profile memory information
+        """
+        return self._make_request(
+            method="PUT",
+            path=f"/v1/core/spaces/{space_id}/profiles/{profile_id}",
+            data=data,
+            space_id=space_id,
+        )
+
+    def delete_profile_mem(self, space_id: str, profile_id: str) -> None:
+        """Delete a profile memory.
+
+        Args:
+            space_id: Space ID
+            profile_id: Profile memory ID
+        """
+        self._make_request(
+            method="DELETE",
+            path=f"/v1/core/spaces/{space_id}/profiles/{profile_id}",
+            space_id=space_id,
+        )
+
+    # ---------------- Profile templates (control plane) ---------------- #
+
+    def create_profile_template(self, space_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Create a profile template.
+
+        Args:
+            space_id: Space ID
+            data: Creation data (name, scope_keys, prompt, schema, ...)
+
+        Returns:
+            Created template information
+        """
+        return self._make_request(
+            method="POST", path=f"/v1/core/spaces/{space_id}/profile-templates", data=data
+        )
+
+    def list_profile_templates(
+        self,
+        space_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """List profile templates in a space (summaries without prompt/schema).
+
+        Args:
+            space_id: Space ID
+            limit: Page size (1-20, default 20)
+            offset: Pagination offset (default 0)
+            filters: Optional template_id / scope_keys (comma-joined) filters
+
+        Returns:
+            dict containing items, size, total
+        """
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        if filters:
+            if filters.get("template_id") is not None:
+                params["template_id"] = filters["template_id"]
+            scope_keys = filters.get("scope_keys")
+            if scope_keys:
+                if isinstance(scope_keys, (list, tuple)):
+                    params["scope_keys"] = ",".join(scope_keys)
+                else:
+                    params["scope_keys"] = scope_keys
+
+        return self._make_request(
+            method="GET", path=f"/v1/core/spaces/{space_id}/profile-templates", params=params
+        )
+
+    def get_profile_template(self, space_id: str, template_id: str) -> dict[str, Any]:
+        """Get a profile template with full detail.
+
+        Args:
+            space_id: Space ID
+            template_id: Template ID
+
+        Returns:
+            Template information
+        """
+        return self._make_request(
+            method="GET", path=f"/v1/core/spaces/{space_id}/profile-templates/{template_id}"
+        )
+
+    def update_profile_template(
+        self, space_id: str, template_id: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Update a profile template.
+
+        Args:
+            space_id: Space ID
+            template_id: Template ID
+            data: Update data
+
+        Returns:
+            Updated template information
+        """
+        return self._make_request(
+            method="PUT",
+            path=f"/v1/core/spaces/{space_id}/profile-templates/{template_id}",
+            data=data,
+        )
+
+    def delete_profile_template(self, space_id: str, template_id: str) -> None:
+        """Delete a profile template (must be disabled first).
+
+        Args:
+            space_id: Space ID
+            template_id: Template ID
+        """
+        self._make_request(
+            method="DELETE", path=f"/v1/core/spaces/{space_id}/profile-templates/{template_id}"
+        )
 
     @property
     def endpoint(self) -> str:
@@ -732,8 +933,7 @@ class MemoryHttpService:
         if self._endpoint:
             return self._endpoint.rstrip("/")
         return get_memory_endpoint(
-            self._auth_strategy.get_endpoint_type(),
-            self.region_name
+            self._auth_strategy.get_endpoint_type(), self.region_name
         ).rstrip("/")
 
     @property

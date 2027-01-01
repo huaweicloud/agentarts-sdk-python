@@ -10,6 +10,9 @@ from typing import Any
 from agentarts.sdk.utils.constant import get_region
 
 from .inner.config import (
+    CreateMemoryRequest,
+    CreateProfileMemRequest,
+    CreateProfileTemplateRequest,
     MemoryInfo,
     MemoryListFilter,
     MemoryListResponse,
@@ -18,6 +21,10 @@ from .inner.config import (
     MessageBatchResponse,
     MessageInfo,
     MessageListResponse,
+    ProfileMemInfo,
+    ProfileMemListResponse,
+    ProfileTemplateInfo,
+    ProfileTemplateListResponse,
     SessionCreateRequest,
     SessionInfo,
     SessionListResponse,
@@ -28,6 +35,9 @@ from .inner.config import (
     TextMessage,
     ToolCallMessage,
     ToolResultMessage,
+    UpdateMemoryRequest,
+    UpdateProfileMemRequest,
+    UpdateProfileTemplateRequest,
 )
 from .inner.controlplane import _ControlPlane
 from .inner.dataplane import _DataPlane
@@ -81,10 +91,10 @@ class MemoryClient:
     """
 
     def __init__(
-            self,
-            region_name: str | None = None,
-            api_key: str | None = None,
-            verify_ssl: bool | str = True,
+        self,
+        region_name: str | None = None,
+        api_key: str | None = None,
+        verify_ssl: bool | str = True,
     ):
         """
         Initialize Memory Client.
@@ -158,19 +168,19 @@ class MemoryClient:
     # ==================== Control Plane - Space Management ====================
 
     def create_space(
-            self,
-            name: str,
-            message_ttl_hours: int = 168,
-            description: str | None = None,
-            tags: list[dict[str, str]] | None = None,
-            memory_extract_idle_seconds: int | None = None,
-            memory_extract_max_tokens: int | None = None,
-            memory_extract_max_messages: int | None = None,
-            public_access_enable: bool = True,
-            private_vpc_id: str | None = None,
-            private_subnet_id: str | None = None,
-            memory_strategies_builtin: list[str] | None = None,
-            memory_strategies_customized: list[dict[str, Any]] | None = None
+        self,
+        name: str,
+        message_ttl_hours: int = 168,
+        description: str | None = None,
+        tags: list[dict[str, str]] | None = None,
+        memory_extract_idle_seconds: int | None = None,
+        memory_extract_max_tokens: int | None = None,
+        memory_extract_max_messages: int | None = None,
+        public_access_enable: bool = True,
+        private_vpc_id: str | None = None,
+        private_subnet_id: str | None = None,
+        memory_strategies_builtin: list[str] | None = None,
+        memory_strategies_customized: list[dict[str, Any]] | None = None,
     ) -> SpaceInfo:
         """
         Create Space.
@@ -261,7 +271,7 @@ class MemoryClient:
             private_vpc_id=private_vpc_id,
             private_subnet_id=private_subnet_id,
             memory_strategies_builtin=memory_strategies_builtin,
-            memory_strategies_customized=memory_strategies_customized
+            memory_strategies_customized=memory_strategies_customized,
         )
 
         self._ensure_control_plane_initialized(self.region_name)
@@ -308,11 +318,7 @@ class MemoryClient:
         self._ensure_control_plane_initialized(self.region_name)
         return self._control_plane.get_space(space_id)
 
-    def list_spaces(
-            self,
-            limit: int = 20,
-            offset: int = 0
-    ) -> SpaceListResponse:
+    def list_spaces(self, limit: int = 20, offset: int = 0) -> SpaceListResponse:
         """
         List all Spaces.
 
@@ -354,17 +360,17 @@ class MemoryClient:
         return self._control_plane.list_spaces(limit, offset)
 
     def update_space(
-            self,
-            space_id: str,
-            name: str | None = None,
-            description: str | None = None,
-            message_ttl_hours: int | None = None,
-            memory_extract_enabled: bool | None = None,
-            memory_extract_idle_seconds: int | None = None,
-            memory_extract_max_tokens: int | None = None,
-            memory_extract_max_messages: int | None = None,
-            tags: list[dict[str, str]] | None = None,
-            memory_strategies_builtin: list[str] | None = None
+        self,
+        space_id: str,
+        name: str | None = None,
+        description: str | None = None,
+        message_ttl_hours: int | None = None,
+        memory_extract_enabled: bool | None = None,
+        memory_extract_idle_seconds: int | None = None,
+        memory_extract_max_tokens: int | None = None,
+        memory_extract_max_messages: int | None = None,
+        tags: list[dict[str, str]] | None = None,
+        memory_strategies_builtin: list[str] | None = None,
     ) -> SpaceInfo:
         """
         Update Space configuration.
@@ -420,7 +426,7 @@ class MemoryClient:
             memory_extract_max_tokens=memory_extract_max_tokens,
             memory_extract_max_messages=memory_extract_max_messages,
             tags=tags,
-            memory_strategies_builtin=memory_strategies_builtin
+            memory_strategies_builtin=memory_strategies_builtin,
         )
 
         self._ensure_control_plane_initialized(self.region_name)
@@ -453,13 +459,14 @@ class MemoryClient:
     # ==================== Data Plane - Session Management ====================
 
     def create_memory_session(
-            self,
-            space_id: str,
-            id: str | None = None,
-            actor_id: str | None = None,
-            assistant_id: str | None = None,
-            meta: dict[str, Any] | None = None,
-            scope: dict[str, str] | None = None,
+        self,
+        space_id: str,
+        id: str | None = None,
+        actor_id: str | None = None,
+        assistant_id: str | None = None,
+        meta: dict[str, Any] | None = None,
+        scope: dict[str, str] | None = None,
+        enable_session_auth: bool | None = None,
     ) -> SessionInfo:
         """
         Create Memory Session.
@@ -476,6 +483,9 @@ class MemoryClient:
             meta: Metadata, optional. For storing extra session information
             scope: Isolation scope key-value mapping, optional (e.g.
                 ``{"project_id": "p1", "actor_id": "user-456"}``)
+            enable_session_auth: Enable session-level permission isolation,
+                optional. When True, the response carries a session API key
+                (see SessionInfo.api_key; only returned when enabled)
 
         Returns:
             SessionInfo: Created session information, containing id and scope fields
@@ -497,20 +507,28 @@ class MemoryClient:
             id=id,
             actor_id=actor_id,
             assistant_id=assistant_id,
+            enable_session_auth=enable_session_auth,
             meta=meta,
             scope=scope,
         )
 
         return self._data_plane.create_memory_session(space_id, session_request)
 
-    def list_sessions(self, space_id: str, actor_id: str | None = None,
-                      limit: int = 20, offset: int = 0) -> SessionListResponse:
+    def list_sessions(
+        self,
+        space_id: str,
+        actor_id: str | None = None,
+        session_ids: list[str] | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> SessionListResponse:
         """
         List sessions in a space.
 
         Args:
             space_id: Space ID
             actor_id: Filter by Actor ID (optional)
+            session_ids: Filter by session IDs (optional, at most 100, multi-value)
             limit: Page size (1-20, default 20)
             offset: Pagination offset (default 0)
 
@@ -521,7 +539,7 @@ class MemoryClient:
             >>> sessions = client.list_sessions("space-123")
             >>> sessions = client.list_sessions("space-123", actor_id="user-456")
         """
-        return self._data_plane.list_sessions(space_id, actor_id, limit, offset)
+        return self._data_plane.list_sessions(space_id, actor_id, session_ids, limit, offset)
 
     def delete_session(self, space_id: str, session_id: str) -> None:
         """
@@ -557,12 +575,7 @@ class MemoryClient:
 
     # ==================== Data Plane - Message Management ====================
 
-    def get_last_k_messages(
-            self,
-            session_id: str,
-            k: int,
-            space_id: str
-    ) -> list[MessageInfo]:
+    def get_last_k_messages(self, session_id: str, k: int, space_id: str) -> list[MessageInfo]:
         """
         Get last K messages.
 
@@ -636,15 +649,15 @@ class MemoryClient:
         return self._data_plane.get_message(message_id, space_id, session_id)
 
     def add_messages(
-            self,
-            space_id: str,
-            session_id: str,
-            messages: list[TextMessage | ToolCallMessage | ToolResultMessage],
-            *,
-            timestamp: int | None = None,
-            idempotency_key: str | None = None,
-            is_force_extract: bool = False,
-            custom_extract_prompt: str | None = None
+        self,
+        space_id: str,
+        session_id: str,
+        messages: list[TextMessage | ToolCallMessage | ToolResultMessage],
+        *,
+        timestamp: int | None = None,
+        idempotency_key: str | None = None,
+        is_force_extract: bool = False,
+        custom_extract_prompt: str | None = None,
     ) -> MessageBatchResponse:
         """
         Add messages.
@@ -771,11 +784,14 @@ class MemoryClient:
         )
 
     def list_messages(
-            self,
-            space_id: str,
-            session_id: str | None = None,
-            limit: int = 10,
-            offset: int = 0
+        self,
+        space_id: str,
+        session_id: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+        order: str | None = None,
+        sort_by: str | None = None,
+        cursor: str | None = None,
     ) -> MessageListResponse:
         """
         List messages.
@@ -794,12 +810,18 @@ class MemoryClient:
                 - Passed: Query messages from specified Session
             limit: Number per page, default 10, max 100
             offset: Pagination offset, default 0
+            order: Sort direction, "asc" or "desc" (optional, server default asc)
+            sort_by: Sort field, "seq" or "message_time" (optional, server default seq)
+            cursor: Opaque pagination token from a previous page's next_cursor
+                (optional; page with it until has_more is False)
 
         Returns:
             MessageListResponse: Paginated result, containing:
                 - items: List[MessageInfo], message list
                 - total: int, total count
                 - limit / offset: Current pagination parameters
+                - next_cursor: Next page cursor (None when done)
+                - has_more: Whether more data is available
 
         Examples:
             >>> # Query all messages under Space
@@ -820,14 +842,14 @@ class MemoryClient:
             ...         print(msg.id)
             ...     offset += len(result.items)
         """
-        return self._data_plane.list_messages(space_id, session_id, limit, offset)
+        return self._data_plane.list_messages(
+            space_id, session_id, limit, offset, order=order, sort_by=sort_by, cursor=cursor
+        )
 
     # ==================== Data Plane - Memory Management ====================
 
     def search_memories(
-            self,
-            space_id: str,
-            filters: MemorySearchFilter | None = None
+        self, space_id: str, filters: MemorySearchFilter | None = None
     ) -> MemorySearchResponse:
         """
         Search memories.
@@ -896,11 +918,11 @@ class MemoryClient:
         return self._data_plane.search_memories(space_id, filters)
 
     def list_memories(
-            self,
-            space_id: str,
-            limit: int = 10,
-            offset: int = 0,
-            filters: MemoryListFilter | None = None
+        self,
+        space_id: str,
+        limit: int = 10,
+        offset: int = 0,
+        filters: MemoryListFilter | None = None,
     ) -> MemoryListResponse:
         """
         List memory records.
@@ -1004,6 +1026,327 @@ class MemoryClient:
             >>> client.delete_memory("space-123", "memory-456")
         """
         return self._data_plane.delete_memory(space_id, memory_id)
+
+    def create_memory(self, space_id: str, request: CreateMemoryRequest) -> MemoryInfo:
+        """
+        Create a memory record directly.
+
+        Writes a long-term memory record without going through message
+        extraction. Useful for seeding user preferences, importing data from
+        external systems, or manually adding key facts.
+
+        Args:
+            space_id: Space ID, required
+            request: Creation request, required fields:
+                - content: Memory content, 1-16000 characters
+                - strategy_type: Strategy type (semantic, summary, ...)
+                - strategy_id: Source strategy ID (UUID; obtainable from the
+                  space's builtin strategies or from list_memories results)
+                Optional: actor_id, assistant_id, session_id, meta, scope
+
+        Returns:
+            MemoryInfo: Created memory record
+
+        Examples:
+            >>> from agentarts.sdk.memory import CreateMemoryRequest
+            >>> memory = client.create_memory(
+            ...     "space-123",
+            ...     CreateMemoryRequest(
+            ...         content="User prefers Java for backend work",
+            ...         strategy_type="semantic",
+            ...         strategy_id=strategy_id,
+            ...         actor_id="user-456",
+            ...     ),
+            ... )
+        """
+        return self._data_plane.create_memory(space_id, request)
+
+    def update_memory(
+        self, space_id: str, memory_id: str, request: UpdateMemoryRequest
+    ) -> MemoryInfo:
+        """
+        Update a memory record.
+
+        Args:
+            space_id: Space ID, required
+            memory_id: Memory ID, required
+            request: Update request; at least one of content / meta must be set
+
+        Returns:
+            MemoryInfo: Updated memory record
+
+        Examples:
+            >>> from agentarts.sdk.memory import UpdateMemoryRequest
+            >>> memory = client.update_memory(
+            ...     "space-123", "memory-456",
+            ...     UpdateMemoryRequest(content="User prefers Kotlin"),
+            ... )
+        """
+        return self._data_plane.update_memory(space_id, memory_id, request)
+
+    # ==================== Data Plane - Profile Memory Management ====================
+
+    def create_profile_mem(self, space_id: str, request: CreateProfileMemRequest) -> ProfileMemInfo:
+        """
+        Create a profile memory from a template.
+
+        Args:
+            space_id: Space ID, required
+            request: Creation request, required fields:
+                - template_id: Template ID belonging to the space
+                - scope: Locator string "dimension:value" pairs joined with ';'
+                  (1-8 pairs, key set must equal the template's scope_keys)
+                - schema: 1-200 ProfileMemValue items (name + value)
+
+        Returns:
+            ProfileMemInfo: Created profile memory
+
+        Examples:
+            >>> from agentarts.sdk.memory import CreateProfileMemRequest, ProfileMemValue
+            >>> profile = client.create_profile_mem(
+            ...     "space-123",
+            ...     CreateProfileMemRequest(
+            ...         template_id="template-1",
+            ...         scope="actor_id:user-456",
+            ...         schema=[ProfileMemValue(name="preferred_language", value="java")],
+            ...     ),
+            ... )
+        """
+        return self._data_plane.create_profile_mem(space_id, request)
+
+    def list_profile_mems(
+        self,
+        space_id: str,
+        limit: int = 20,
+        offset: int = 0,
+        template_id: str | None = None,
+        scope: str | None = None,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> ProfileMemListResponse:
+        """
+        List profile memories in a space.
+
+        Args:
+            space_id: Space ID, required
+            limit: Page size (1-100, default 20)
+            offset: Pagination offset (default 0)
+            template_id: Filter by template ID (optional)
+            scope: Filter by scope locator, exact key-order-insensitive match (optional)
+            start_time: Filter by creation time start, milliseconds (optional)
+            end_time: Filter by creation time end, milliseconds (optional)
+
+        Returns:
+            ProfileMemListResponse: Paginated result containing items, size, total
+
+        Examples:
+            >>> profiles = client.list_profile_mems("space-123", template_id="template-1")
+            >>> for item in profiles.items:
+            ...     print(item.profile_id, item.scope)
+        """
+        return self._data_plane.list_profile_mems(
+            space_id,
+            limit,
+            offset,
+            template_id=template_id,
+            scope=scope,
+            start_time=start_time,
+            end_time=end_time,
+        )
+
+    def get_profile_mem(self, space_id: str, profile_id: str) -> ProfileMemInfo:
+        """
+        Get a profile memory by ID.
+
+        Args:
+            space_id: Space ID, required
+            profile_id: Profile memory ID, required
+
+        Returns:
+            ProfileMemInfo: Profile memory details (schema includes values)
+
+        Examples:
+            >>> profile = client.get_profile_mem("space-123", "profile-456")
+            >>> for attr in profile.schema or []:
+            ...     print(attr.name, attr.value)
+        """
+        return self._data_plane.get_profile_mem(space_id, profile_id)
+
+    def update_profile_mem(
+        self, space_id: str, profile_id: str, request: UpdateProfileMemRequest
+    ) -> ProfileMemInfo:
+        """
+        Update profile memory attribute values.
+
+        Args:
+            space_id: Space ID, required
+            profile_id: Profile memory ID, required
+            request: Update request with 1-200 ProfileMemValue items
+
+        Returns:
+            ProfileMemInfo: Updated profile memory
+
+        Examples:
+            >>> from agentarts.sdk.memory import UpdateProfileMemRequest, ProfileMemValue
+            >>> profile = client.update_profile_mem(
+            ...     "space-123", "profile-456",
+            ...     UpdateProfileMemRequest(
+            ...         schema=[ProfileMemValue(name="preferred_language", value="go")]
+            ...     ),
+            ... )
+        """
+        return self._data_plane.update_profile_mem(space_id, profile_id, request)
+
+    def delete_profile_mem(self, space_id: str, profile_id: str) -> None:
+        """
+        Delete a profile memory.
+
+        Args:
+            space_id: Space ID, required
+            profile_id: Profile memory ID, required
+
+        Examples:
+            >>> client.delete_profile_mem("space-123", "profile-456")
+        """
+        self._data_plane.delete_profile_mem(space_id, profile_id)
+
+    # ==================== Control Plane - Profile Template Management ====================
+
+    def create_profile_template(
+        self, space_id: str, request: CreateProfileTemplateRequest
+    ) -> ProfileTemplateInfo:
+        """
+        Create a profile template (control plane, AK/SK signed).
+
+        Args:
+            space_id: Space ID, required
+            request: Creation request, required fields:
+                - name: 1-128 characters
+                - scope_keys: 1-8 non-repeating dimension names
+                - prompt: Extraction prompt, 1-4096 characters
+                - schema: 1-200 ProfileTemplateSchema items
+                Optional: description, enabled (server default True)
+
+        Returns:
+            ProfileTemplateInfo: Created template details
+
+        Examples:
+            >>> from agentarts.sdk.memory import CreateProfileTemplateRequest, ProfileTemplateSchema
+            >>> template = client.create_profile_template(
+            ...     "space-123",
+            ...     CreateProfileTemplateRequest(
+            ...         name="user-profile",
+            ...         scope_keys=["actor_id"],
+            ...         prompt="Only record long-term stable profile facts.",
+            ...         schema=[
+            ...             ProfileTemplateSchema(
+            ...                 name="preferred_language", type="enum",
+            ...                 updatable=True, options=["java", "python", "go"],
+            ...             ),
+            ...         ],
+            ...     ),
+            ... )
+        """
+        self._ensure_control_plane_initialized(self.region_name)
+        return self._control_plane.create_profile_template(space_id, request)
+
+    def list_profile_templates(
+        self,
+        space_id: str,
+        limit: int = 20,
+        offset: int = 0,
+        template_id: str | None = None,
+        scope_keys: list[str] | None = None,
+    ) -> ProfileTemplateListResponse:
+        """
+        List profile templates in a space (summaries without prompt/schema).
+
+        Args:
+            space_id: Space ID, required
+            limit: Page size (1-20, default 20)
+            offset: Pagination offset (default 0)
+            template_id: Filter by template ID (optional)
+            scope_keys: Filter by dimension names, all must match (optional)
+
+        Returns:
+            ProfileTemplateListResponse: Paginated summaries containing items, size, total
+
+        Examples:
+            >>> templates = client.list_profile_templates("space-123")
+            >>> for item in templates.items:
+            ...     print(item.template_id, item.name, item.enabled)
+        """
+        self._ensure_control_plane_initialized(self.region_name)
+        return self._control_plane.list_profile_templates(
+            space_id, limit, offset, template_id=template_id, scope_keys=scope_keys
+        )
+
+    def get_profile_template(self, space_id: str, template_id: str) -> ProfileTemplateInfo:
+        """
+        Get a profile template with full detail (prompt and schema included).
+
+        Args:
+            space_id: Space ID, required
+            template_id: Template ID, required
+
+        Returns:
+            ProfileTemplateInfo: Template details
+
+        Examples:
+            >>> template = client.get_profile_template("space-123", "template-456")
+            >>> print(template.prompt, len(template.schema or []))
+        """
+        self._ensure_control_plane_initialized(self.region_name)
+        return self._control_plane.get_profile_template(space_id, template_id)
+
+    def update_profile_template(
+        self, space_id: str, template_id: str, request: UpdateProfileTemplateRequest
+    ) -> ProfileTemplateInfo:
+        """
+        Update a profile template (control plane).
+
+        Only the fields present are updated; scope_keys and schema replace the
+        previous values wholesale.
+
+        Args:
+            space_id: Space ID, required
+            template_id: Template ID, required
+            request: Update request with any of name, scope_keys, description,
+                prompt, schema, enabled
+
+        Returns:
+            ProfileTemplateInfo: Updated template details
+
+        Examples:
+            >>> from agentarts.sdk.memory import UpdateProfileTemplateRequest
+            >>> template = client.update_profile_template(
+            ...     "space-123", "template-456",
+            ...     UpdateProfileTemplateRequest(description="updated"),
+            ... )
+        """
+        self._ensure_control_plane_initialized(self.region_name)
+        return self._control_plane.update_profile_template(space_id, template_id, request)
+
+    def delete_profile_template(self, space_id: str, template_id: str) -> None:
+        """
+        Delete a profile template (control plane).
+
+        The template must be disabled first — update it with
+        ``UpdateProfileTemplateRequest(enabled=False)`` before deleting.
+
+        Args:
+            space_id: Space ID, required
+            template_id: Template ID, required
+
+        Examples:
+            >>> client.update_profile_template(
+            ...     "space-123", "template-456",
+            ...     UpdateProfileTemplateRequest(enabled=False),
+            ... )
+            >>> client.delete_profile_template("space-123", "template-456")
+        """
+        self._ensure_control_plane_initialized(self.region_name)
+        self._control_plane.delete_profile_template(space_id, template_id)
 
     # ==================== Resource Management ====================
 

@@ -729,6 +729,122 @@ Session 模式下的方法与 Client 模式类似，但自动使用绑定的 spa
 | get_memory(memory_id) | 获取记忆详情 |
 | delete_memory(memory_id) | 删除记忆记录 |
 
+### 记忆记录直写与画像 API（新增）
+
+#### create_memory / update_memory — 直写记忆记录
+
+```python
+from agentarts.sdk.memory import CreateMemoryRequest, UpdateMemoryRequest
+
+# strategy_id 可从 Space 内置策略或 list_memories 结果获取
+memory = client.create_memory("space-id", CreateMemoryRequest(
+    content="用户偏好 Java 做后端",
+    strategy_type="semantic",
+    strategy_id=strategy_id,
+    actor_id="user-456",
+    meta={"fact": "preference"},
+))
+
+# content / meta 至少设置一个
+memory = client.update_memory("space-id", memory.id, UpdateMemoryRequest(
+    content="用户偏好 Java 和 Kotlin",
+))
+```
+
+> 说明：记忆记录的 `scope` 键集合必须与写入策略的 `scope_keys` 一致（内置
+> semantic 策略的 scope_keys 为空，此时不传 scope）。
+
+#### list_messages 游标分页（新增 order / sort_by / cursor）
+
+```python
+# 消息级固定 id（幂等）与 skip_extract（入库但跳过抽取）
+batch = client.add_messages("space-id", "session-id", [
+    TextMessage(role="user", content="hello", id="fixed-msg-id", skip_extract=True),
+])
+
+# 倒序；游标翻页直到 has_more 为 False
+page = client.list_messages("space-id", "session-id", limit=2,
+                            order="asc", sort_by="seq")
+while page.has_more:
+    page = client.list_messages("space-id", "session-id", limit=2,
+                                order="asc", sort_by="seq", cursor=page.next_cursor)
+```
+
+#### 会话增强（新增）
+
+```python
+# enable_session_auth：响应携带会话级 api_key（SessionInfo.api_key）
+session = client.create_memory_session(
+    "space-id", actor_id="user-456",
+    scope={"actor_id": "user-456"},   # scope 键须为预置维度或 Space 已登记的自定义维度
+    enable_session_auth=True,
+)
+
+# session_ids 多值过滤（最多 100 个，逗号拼接）
+sessions = client.list_sessions("space-id", session_ids=["s-1", "s-2"])
+```
+
+#### 画像记忆 Profile Mem（新增，数据面）
+
+```python
+from agentarts.sdk.memory import (
+    CreateProfileMemRequest, ProfileMemValue,
+    UpdateProfileMemRequest,
+)
+
+# scope 为 "维度:值" 分号串联的定位串，键集合须等于模板 scope_keys
+profile = client.create_profile_mem("space-id", CreateProfileMemRequest(
+    template_id="template-id",
+    scope="actor_id:user-456",
+    schema=[ProfileMemValue(name="preferred_language", value="java")],
+))
+
+profile = client.get_profile_mem("space-id", profile.profile_id)
+profiles = client.list_profile_mems("space-id", template_id="template-id",
+                                    scope="actor_id:user-456")
+profile = client.update_profile_mem("space-id", profile.profile_id,
+                                    UpdateProfileMemRequest(
+                                        schema=[ProfileMemValue(name="preferred_language",
+                                                                value="go")]))
+client.delete_profile_mem("space-id", profile.profile_id)
+```
+
+#### 画像模板 Profile Template（新增，控制面 AK/SK）
+
+```python
+from agentarts.sdk.memory import (
+    CreateProfileTemplateRequest, ProfileTemplateSchema,
+    UpdateProfileTemplateRequest,
+)
+
+template = client.create_profile_template("space-id", CreateProfileTemplateRequest(
+    name="user-profile",
+    scope_keys=["actor_id"],
+    prompt="只记录长期稳定的画像事实",
+    schema=[
+        ProfileTemplateSchema(name="preferred_language", type="enum",
+                              updatable=True, options=["java", "python", "go"]),
+        ProfileTemplateSchema(name="response_style", type="text"),
+    ],
+    enabled=True,
+))
+
+template = client.get_profile_template("space-id", template.template_id)   # 含 prompt/schema
+templates = client.list_profile_templates("space-id", scope_keys=["actor_id"])
+template = client.update_profile_template("space-id", template.template_id,
+                                          UpdateProfileTemplateRequest(description="更新"))
+
+# 删除前必须先停用
+client.update_profile_template("space-id", template.template_id,
+                               UpdateProfileTemplateRequest(enabled=False))
+client.delete_profile_template("space-id", template.template_id)
+```
+
+> 注意：`profile-templates` 走**控制面**（AK/SK 签名），`profiles` 走**数据面**
+> （API Key），两者位于不同端点。`MemorySearchFilter`/`MemoryInfo` 等模型也已
+> 补充 `meta` / `scope` 字段；`MemorySearchResponse.records` 提供类型安全的
+> 记录列表便捷访问。
+
 ## 返回类型说明
 
 ### SpaceInfo

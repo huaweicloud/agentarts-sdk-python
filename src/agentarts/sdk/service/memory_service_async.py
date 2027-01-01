@@ -32,7 +32,9 @@ class AsyncDataPlaneAuthenticationStrategy:
     def setup_credentials(self, region_name: str):
         """Data plane does not require AK/SK credentials."""
         self.credentials = None
-        logger.info("Data plane endpoint: credentials will be handled via HUAWEICLOUD_SDK_MEMORY_API_KEY in headers")
+        logger.info(
+            "Data plane endpoint: credentials will be handled via HUAWEICLOUD_SDK_MEMORY_API_KEY in headers"
+        )
 
     def get_headers(self) -> dict[str, str]:
         """Get headers with API_KEY authentication - identical to sync version."""
@@ -46,9 +48,7 @@ class AsyncDataPlaneAuthenticationStrategy:
                 "API Key is required for data plane operations. "
                 "Either pass api_key parameter or set HUAWEICLOUD_SDK_MEMORY_API_KEY environment variable."
             )
-            raise ValueError(
-                msg
-            )
+            raise ValueError(msg)
         headers["Authorization"] = f"Bearer {api_key}"
 
         if hasattr(self, "client_request_id"):
@@ -59,8 +59,14 @@ class AsyncDataPlaneAuthenticationStrategy:
     def get_endpoint_type(self) -> str:
         return "data"
 
-    def sign_request(self, method: str, url: str, headers: dict[str, str],
-                     body: bytes | None = None, params: dict[str, Any] | None = None) -> dict[str, str]:
+    def sign_request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, str]:
         """Data plane does not require signing."""
         return headers
 
@@ -88,18 +94,14 @@ class AsyncControlPlaneAuthenticationStrategy:
                 f"Install it with: pip install huaweicloudsdkcore>=3.1.0. "
                 f"Error: {e}"
             )
-            raise ValueError(
-                msg
-            )
+            raise ValueError(msg)
         except Exception as e:
             msg = (
                 f"Failed to load AK/SK credentials for control plane. "
                 f"Please set HUAWEICLOUD_SDK_AK and HUAWEICLOUD_SDK_SK environment variables. "
                 f"Error: {e}"
             )
-            raise ValueError(
-                msg
-            )
+            raise ValueError(msg)
 
     def get_headers(self) -> dict[str, str]:
         """Get base headers for control plane requests - identical to sync version."""
@@ -115,8 +117,14 @@ class AsyncControlPlaneAuthenticationStrategy:
     def get_endpoint_type(self) -> str:
         return "control"
 
-    def sign_request(self, method: str, url: str, headers: dict[str, str],
-                     body: bytes | None = None, params: dict[str, Any] | None = None) -> dict[str, str]:
+    def sign_request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, str]:
         """
         Sign the HTTP request using SDK-HMAC-SHA256 algorithm - identical to sync version.
 
@@ -149,14 +157,14 @@ class AsyncMemoryHttpService:
     """
 
     def __init__(
-            self,
-            region_name: str | None = None,
-            endpoint: str | None = None,
-            endpoint_type: str = "control",
-            timeout: int = 30,
-            api_key: str | None = None,
-            verify_ssl: bool | str = True,
-            enable_signing: bool | None = None,
+        self,
+        region_name: str | None = None,
+        endpoint: str | None = None,
+        endpoint_type: str = "control",
+        timeout: int = 30,
+        api_key: str | None = None,
+        verify_ssl: bool | str = True,
+        enable_signing: bool | None = None,
     ):
         """Initialize async Memory HTTP service - parameters identical to sync version.
 
@@ -181,7 +189,7 @@ class AsyncMemoryHttpService:
         self._endpoint_type = endpoint_type
 
         if enable_signing is None:
-            self._enable_signing = (endpoint_type == "control")
+            self._enable_signing = endpoint_type == "control"
         else:
             self._enable_signing = enable_signing
 
@@ -209,9 +217,7 @@ class AsyncMemoryHttpService:
     def _get_base_url(self, space_id: str | None = None) -> str:
         """Get base URL based on authentication strategy - identical to sync version."""
         return get_memory_endpoint(
-            self._auth_strategy.get_endpoint_type(),
-            self.region_name,
-            space_id
+            self._auth_strategy.get_endpoint_type(), self.region_name, space_id
         )
 
     async def _get_client(self) -> httpx.AsyncClient:
@@ -227,13 +233,13 @@ class AsyncMemoryHttpService:
         return self._async_client
 
     async def _make_request(
-            self,
-            method: str,
-            path: str,
-            params: dict[str, Any] | None = None,
-            data: str | dict[str, Any] | None = None,
-            headers: dict[str, str] | None = None,
-            space_id: str | None = None
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+        data: str | dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        space_id: str | None = None,
     ) -> Any:
         """Make an async HTTP request to the Memory API.
 
@@ -285,6 +291,10 @@ class AsyncMemoryHttpService:
             )
 
             if response.status_code in {200, 201}:
+                # Some endpoints (e.g. delete profile template) answer 200 with
+                # an empty body — treat that as an empty result, not a parse error.
+                if not response.text or not response.text.strip():
+                    return {}
                 if response.headers.get("content-type", "").startswith("application/json"):
                     try:
                         return response.json()
@@ -307,9 +317,7 @@ class AsyncMemoryHttpService:
                 error_msg = response.text or f"HTTP {response.status_code}"
 
             raise MemoryAPIException(
-                status_code=response.status_code,
-                error_code=error_code,
-                error_msg=error_msg
+                status_code=response.status_code, error_code=error_code, error_msg=error_msg
             )
 
         except Exception as e:
@@ -350,18 +358,23 @@ class AsyncMemoryHttpService:
     async def create_session(self, space_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Create a new memory session - identical to sync version."""
         return await self._make_request(
-            method="POST",
-            path=f"/v1/core/spaces/{space_id}/sessions",
-            data=data,
-            space_id=space_id
+            method="POST", path=f"/v1/core/spaces/{space_id}/sessions", data=data, space_id=space_id
         )
 
-    async def list_sessions(self, space_id: str, actor_id: str | None = None,
-                            limit: int | None = None, offset: int | None = None) -> dict[str, Any]:
+    async def list_sessions(
+        self,
+        space_id: str,
+        actor_id: str | None = None,
+        session_ids: list[str] | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> dict[str, Any]:
         """List sessions in a space - identical to sync version."""
-        params = {}
+        params: dict[str, Any] = {}
         if actor_id is not None:
             params["actor_id"] = actor_id
+        if session_ids:
+            params["session_id"] = ",".join(session_ids)
         if limit is not None:
             params["limit"] = limit
         if offset is not None:
@@ -371,7 +384,7 @@ class AsyncMemoryHttpService:
             method="GET",
             path=f"/v1/core/spaces/{space_id}/sessions",
             params=params,
-            space_id=space_id
+            space_id=space_id,
         )
 
     async def get_session(self, space_id: str, session_id: str) -> dict[str, Any]:
@@ -379,7 +392,7 @@ class AsyncMemoryHttpService:
         return await self._make_request(
             method="GET",
             path=f"/v1/core/spaces/{space_id}/sessions/{session_id}",
-            space_id=space_id
+            space_id=space_id,
         )
 
     async def delete_session(self, space_id: str, session_id: str) -> None:
@@ -387,30 +400,27 @@ class AsyncMemoryHttpService:
         await self._make_request(
             method="DELETE",
             path=f"/v1/core/spaces/{space_id}/sessions/{session_id}",
-            space_id=space_id
+            space_id=space_id,
         )
 
     async def add_messages(
-            self,
-            space_id: str,
-            session_id: str,
-            data: dict[str, Any]
+        self, space_id: str, session_id: str, data: dict[str, Any]
     ) -> dict[str, Any]:
         """Add messages to a session - identical to sync version."""
         return await self._make_request(
             method="POST",
             path=f"/v1/core/spaces/{space_id}/sessions/{session_id}/messages",
             data=data,
-            space_id=space_id
+            space_id=space_id,
         )
 
     async def list_messages(
-            self,
-            space_id: str,
-            session_id: str | None = None,
-            limit: int = 10,
-            offset: int = 0,
-            filters: dict[str, Any] | None = None
+        self,
+        space_id: str,
+        session_id: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+        filters: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """List messages in a space or session - identical to sync version."""
         params = {}
@@ -425,55 +435,38 @@ class AsyncMemoryHttpService:
 
         path = f"/v1/core/spaces/{space_id}/sessions/{session_id}/messages"
 
-        return await self._make_request(
-            method="GET",
-            path=path,
-            params=params,
-            space_id=space_id
-        )
+        return await self._make_request(method="GET", path=path, params=params, space_id=space_id)
 
-    async def search_memories(
-            self,
-            space_id: str,
-            data: dict[str, Any]
-    ) -> dict[str, Any]:
+    async def search_memories(self, space_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Search memories in a space - identical to sync version."""
         return await self._make_request(
             method="POST",
             path=f"/v1/core/spaces/{space_id}/memories/search",
             data=data,
-            space_id=space_id
+            space_id=space_id,
         )
 
     async def get_memory(self, space_id: str, memory_id: str) -> dict[str, Any]:
         """Get a specific memory item - identical to sync version."""
         return await self._make_request(
-            method="GET",
-            path=f"/v1/core/spaces/{space_id}/memories/{memory_id}",
-            space_id=space_id
+            method="GET", path=f"/v1/core/spaces/{space_id}/memories/{memory_id}", space_id=space_id
         )
 
     async def create_memory(self, space_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Create a new memory item - identical to sync version."""
         return await self._make_request(
-            method="POST",
-            path=f"/v1/core/spaces/{space_id}/memories",
-            data=data,
-            space_id=space_id
+            method="POST", path=f"/v1/core/spaces/{space_id}/memories", data=data, space_id=space_id
         )
 
     async def update_memory(
-            self,
-            space_id: str,
-            memory_id: str,
-            data: dict[str, Any]
+        self, space_id: str, memory_id: str, data: dict[str, Any]
     ) -> dict[str, Any]:
         """Update a memory item - identical to sync version."""
         return await self._make_request(
             method="PUT",
             path=f"/v1/core/spaces/{space_id}/memories/{memory_id}",
             data=data,
-            space_id=space_id
+            space_id=space_id,
         )
 
     async def delete_memory(self, space_id: str, memory_id: str) -> dict[str, Any]:
@@ -481,7 +474,7 @@ class AsyncMemoryHttpService:
         return await self._make_request(
             method="DELETE",
             path=f"/v1/core/spaces/{space_id}/memories/{memory_id}",
-            space_id=space_id
+            space_id=space_id,
         )
 
     async def get_message(self, space_id: str, session_id: str, message_id: str) -> dict[str, Any]:
@@ -489,11 +482,16 @@ class AsyncMemoryHttpService:
         return await self._make_request(
             method="GET",
             path=f"/v1/core/spaces/{space_id}/sessions/{session_id}/messages/{message_id}",
-            space_id=space_id
+            space_id=space_id,
         )
 
-    async def list_memories(self, space_id: str, limit: int | None = None, offset: int | None = None,
-                            filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def list_memories(
+        self,
+        space_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """List all memories in a space - identical to sync version."""
         params: dict[str, Any] = {}
         if limit is not None:
@@ -508,8 +506,11 @@ class AsyncMemoryHttpService:
                 "actor_id": "actor_id",
                 "assistant_id": "assistant_id",
                 "session_id": "session_id",
+                "memory_type": "memory_type",
                 "start_time": "start_time",
-                "end_time": "end_time"
+                "end_time": "end_time",
+                "sort_by": "sort_by",
+                "sort_order": "sort_order",
             }
 
             for filter_key, param_key in filter_mappings.items():
@@ -528,8 +529,72 @@ class AsyncMemoryHttpService:
                     msg = f"scope filter must be a dict or JSON string, got {type(scope_val).__name__}"
                     raise TypeError(msg)
 
-        return await self._make_request(method="GET", path=f"/v1/core/spaces/{space_id}/memories", params=params,
-                                         space_id=space_id)
+        return await self._make_request(
+            method="GET",
+            path=f"/v1/core/spaces/{space_id}/memories",
+            params=params,
+            space_id=space_id,
+        )
+
+    # ---------------- Profile memories (data plane) ---------------- #
+
+    async def create_profile_mem(self, space_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Create a profile memory from a template - identical to sync version."""
+        return await self._make_request(
+            method="POST", path=f"/v1/core/spaces/{space_id}/profiles", data=data, space_id=space_id
+        )
+
+    async def list_profile_mems(
+        self,
+        space_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """List profile memories in a space - identical to sync version."""
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        if filters:
+            for key in ("template_id", "scope", "start_time", "end_time"):
+                if filters.get(key) is not None:
+                    params[key] = filters[key]
+
+        return await self._make_request(
+            method="GET",
+            path=f"/v1/core/spaces/{space_id}/profiles",
+            params=params,
+            space_id=space_id,
+        )
+
+    async def get_profile_mem(self, space_id: str, profile_id: str) -> dict[str, Any]:
+        """Get a profile memory by ID - identical to sync version."""
+        return await self._make_request(
+            method="GET",
+            path=f"/v1/core/spaces/{space_id}/profiles/{profile_id}",
+            space_id=space_id,
+        )
+
+    async def update_profile_mem(
+        self, space_id: str, profile_id: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Update profile memory attribute values - identical to sync version."""
+        return await self._make_request(
+            method="PUT",
+            path=f"/v1/core/spaces/{space_id}/profiles/{profile_id}",
+            data=data,
+            space_id=space_id,
+        )
+
+    async def delete_profile_mem(self, space_id: str, profile_id: str) -> None:
+        """Delete a profile memory - identical to sync version."""
+        await self._make_request(
+            method="DELETE",
+            path=f"/v1/core/spaces/{space_id}/profiles/{profile_id}",
+            space_id=space_id,
+        )
 
     @property
     def endpoint(self) -> str:
@@ -537,8 +602,7 @@ class AsyncMemoryHttpService:
         if self._endpoint:
             return self._endpoint.rstrip("/")
         return get_memory_endpoint(
-            self._auth_strategy.get_endpoint_type(),
-            self.region_name
+            self._auth_strategy.get_endpoint_type(), self.region_name
         ).rstrip("/")
 
     @property

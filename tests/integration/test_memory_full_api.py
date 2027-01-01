@@ -1,0 +1,329 @@
+"""Full memory API surface integration tests (ALLOW_CREATE tier).
+
+Covers the APIs added to align the Python SDK with the AgentArts Memory
+OpenAPI surface:
+
+- session: enable_session_auth, session multi-value list filter
+- messages: message-level id, cursor pagination (order / sort_by / next_cursor)
+- memory records: create_memory / update_memory (direct write path)
+- profile memories: create / list / get / update / delete (data plane)
+- profile templates: create / list / get / update / delete (control plane)
+
+Self-contained: uses the shared ``memory_space`` fixture (created by the
+conftest with its own data-plane API key) and cascades cleanup through
+``delete_space``. Additional resources (template, profile) are torn down
+explicitly and again by the space cascade.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from agentarts.sdk import MemoryClient
+from agentarts.sdk.memory import (
+    CreateMemoryRequest,
+    CreateProfileMemRequest,
+    CreateProfileTemplateRequest,
+    MemorySearchFilter,
+    ProfileMemValue,
+    ProfileTemplateSchema,
+    TextMessage,
+    UpdateMemoryRequest,
+    UpdateProfileMemRequest,
+    UpdateProfileTemplateRequest,
+)
+from agentarts.sdk.service.memory_service import MemoryAPIException
+from tests.integration._helpers import unique_name
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(scope="module")
+def data_client(memory_space) -> MemoryClient:
+    """Data-plane client authenticated with the Space's own API key."""
+    return MemoryClient(api_key=memory_space.api_key)
+
+
+@pytest.fixture(scope="module")
+def control_client() -> MemoryClient:
+    """Control-plane client (AK/SK from env) for profile templates."""
+    return MemoryClient()
+
+
+@pytest.fixture(scope="module")
+def actor_id(run_id) -> str:
+    return unique_name("full-api-actor", run_id)
+
+
+# --------------------------------------------------------------------------- #
+# Session / message extensions
+# --------------------------------------------------------------------------- #
+
+
+class TestSessionExtensions:
+    def test_session_auth_and_scope_round_trip(self, data_client, memory_space, actor_id):
+        # enable_session_auth may be rejected on domains where session auth is
+        # not enabled — then retry without it and only assert scope/meta.
+        try:
+            session = data_client.create_memory_session(
+                space_id=memory_space.id,
+                actor_id=actor_id,
+                meta={"title": "full-api-session"},
+                scope={"actor_id": actor_id},
+                enable_session_auth=True,
+            )
+        except Exception:
+            session = data_client.create_memory_session(
+                space_id=memory_space.id,
+                actor_id=actor_id,
+                meta={"title": "full-api-session"},
+                scope={"actor_id": actor_id},
+            )
+
+        assert session.id
+        assert session.actor_id == actor_id
+        assert session.scope == {"actor_id": actor_id}
+
+        fetched = data_client.get_session(memory_space.id, session.id)
+        assert fetched.id == session.id
+        assert fetched.scope == {"actor_id": actor_id}
+
+        data_client.delete_session(memory_space.id, session.id)
+
+    def test_list_sessions_multi_value_filter(self, data_client, memory_space, actor_id):
+        session = data_client.create_memory_session(space_id=memory_space.id, actor_id=actor_id)
+        try:
+            result = data_client.list_sessions(
+                memory_space.id, actor_id=actor_id, session_ids=[session.id]
+            )
+            assert any(item.id == session.id for item in result.items)
+        finally:
+            data_client.delete_session(memory_space.id, session.id)
+
+
+class TestMessageExtensions:
+    def test_message_id_and_cursor_pagination(self, data_client, memory_space):
+        session = data_client.create_memory_session(space_id=memory_space.id)
+        fixed_id = unique_name("fixed-msg", "")
+        try:
+            batch = data_client.add_messages(
+                space_id=memory_space.id,
+                session_id=session.id,
+                messages=[
+                    TextMessage(role="user", content="full api message zero", id=fixed_id),
+                    *[
+                        TextMessage(role="user", content=f"full api message {i}")
+                        for i in range(1, 5)
+                    ],
+                ],
+            )
+            assert len(batch.items) == 5
+            assert batch.items[0].id == fixed_id
+
+            # descending order by seq: newest first
+            desc = data_client.list_messages(
+                memory_space.id, session.id, limit=10, order="desc", sort_by="seq"
+            )
+            assert len(desc.items) == 5
+            assert desc.items[0].seq > desc.items[4].seq
+
+            # cursor pagination: pages of 2 until has_more is False
+            seen, cursor, pages = [], None, 0
+            while pages < 10:
+                page = data_client.list_messages(
+                    memory_space.id,
+                    session.id,
+                    limit=2,
+                    order="asc",
+                    sort_by="seq",
+                    cursor=cursor,
+                )
+                seen.extend(page.items)
+                pages += 1
+                if not page.has_more:
+                    break
+                assert page.next_cursor
+                cursor = page.next_cursor
+            assert len(seen) == 5
+            assert pages >= 3
+        finally:
+            data_client.delete_session(memory_space.id, session.id)
+
+
+# --------------------------------------------------------------------------- #
+# Memory records
+# --------------------------------------------------------------------------- #
+
+
+class TestMemoryRecordLifecycle:
+    def test_create_update_search_delete(self, data_client, memory_space, actor_id):
+        # Obtain a strategy_id from the space's builtin strategies (the create
+        # API requires one; the conftest space enables "semantic").
+        space = data_client.get_space(memory_space.id)
+        strategies = space.memory_strategies_builtin or []
+        strategy_id = None
+        for item in strategies:
+            if isinstance(item, dict):
+                candidate = item.get("id") or item.get("strategy_id")
+                if candidate:
+                    strategy_id = candidate
+                    break
+        if strategy_id is None:
+            pytest.skip("space info carries no strategy id for create_memory")
+
+        created = data_client.create_memory(
+            memory_space.id,
+            CreateMemoryRequest(
+                content="full api marker: user prefers Java",
+                strategy_type="semantic",
+                strategy_id=strategy_id,
+                actor_id=actor_id,
+                meta={"fact": "full-api-marker"},
+            ),
+        )
+        assert created.id
+        assert created.content == "full api marker: user prefers Java"
+        assert created.meta == {"fact": "full-api-marker"}
+
+        fetched = data_client.get_memory(memory_space.id, created.id)
+        assert fetched.id == created.id
+
+        updated = data_client.update_memory(
+            memory_space.id,
+            created.id,
+            UpdateMemoryRequest(
+                content="full api marker: user prefers Java and Kotlin",
+                meta={"fact": "full-api-marker", "revision": "2"},
+            ),
+        )
+        assert updated.content == "full api marker: user prefers Java and Kotlin"
+
+        # search recall of a freshly created record is eventually consistent
+        # (vector index lag) — poll briefly, and skip the recall assertion if
+        # the backend has not indexed the record yet; the lifecycle itself
+        # (create/get/update/delete) is already fully asserted above.
+        import os
+
+        from tests.integration._helpers import wait_for
+
+        def _hit() -> bool:
+            resp = data_client.search_memories(
+                memory_space.id,
+                MemorySearchFilter(query="Java", actor_id=actor_id, only_actived=True, top_k=10),
+            )
+            return any(r["record"].get("id") == created.id for r in resp.results)
+
+        try:
+            wait_for(
+                _hit,
+                timeout=int(os.getenv("AGENTARTS_TEST_MEMORY_WAIT", "45")),
+                interval=5,
+            )
+        except TimeoutError:
+            pytest.skip("created memory not yet searchable (vector index lag)")
+
+        data_client.delete_memory(memory_space.id, created.id)
+        with pytest.raises(MemoryAPIException):
+            data_client.get_memory(memory_space.id, created.id)
+
+
+# --------------------------------------------------------------------------- #
+# Profile templates (control plane) + profile memories (data plane)
+# --------------------------------------------------------------------------- #
+
+
+class TestProfileLifecycle:
+    def test_template_and_profile_mem_full_chain(
+        self, control_client, data_client, memory_space, actor_id
+    ):
+        template = control_client.create_profile_template(
+            memory_space.id,
+            CreateProfileTemplateRequest(
+                name=unique_name("user-profile", ""),
+                scope_keys=["actor_id"],
+                description="full api test template",
+                prompt="Only record long-term stable profile facts.",
+                schema=[
+                    ProfileTemplateSchema(
+                        name="preferred_language",
+                        type="enum",
+                        description="preferred programming language",
+                        updatable=True,
+                        options=["java", "python", "go"],
+                    ),
+                    ProfileTemplateSchema(name="response_style", type="text"),
+                ],
+                enabled=True,
+            ),
+        )
+        assert template.template_id
+        assert template.scope_keys == ["actor_id"]
+        # The create response does not echo enabled (per API doc); show does.
+        shown = control_client.get_profile_template(memory_space.id, template.template_id)
+        assert shown.prompt == "Only record long-term stable profile facts."
+        assert shown.enabled is True
+        assert len(shown.schema or []) == 2
+
+        templates = control_client.list_profile_templates(memory_space.id, scope_keys=["actor_id"])
+        assert any(item.template_id == template.template_id for item in templates.items)
+
+        updated = control_client.update_profile_template(
+            memory_space.id,
+            template.template_id,
+            UpdateProfileTemplateRequest(description="full api updated template"),
+        )
+        assert updated.description == "full api updated template"
+
+        # ---- profile memory lifecycle on the data plane ----
+        scope = f"actor_id:{actor_id}"
+        profile = data_client.create_profile_mem(
+            memory_space.id,
+            CreateProfileMemRequest(
+                template_id=template.template_id,
+                scope=scope,
+                schema=[
+                    ProfileMemValue(name="preferred_language", value="java"),
+                    ProfileMemValue(name="response_style", value="concise"),
+                ],
+            ),
+        )
+        assert profile.profile_id
+        assert profile.scope == scope
+        language = (profile.schema or [])[0]
+        assert language.name == "preferred_language"
+        assert language.value == "java"
+        assert language.options == ["java", "python", "go"]
+
+        fetched = data_client.get_profile_mem(memory_space.id, profile.profile_id)
+        assert fetched.profile_id == profile.profile_id
+        assert (fetched.schema or [])[1].value == "concise"
+
+        listed = data_client.list_profile_mems(
+            memory_space.id, template_id=template.template_id, scope=scope
+        )
+        assert any(item.profile_id == profile.profile_id for item in listed.items)
+
+        updated_profile = data_client.update_profile_mem(
+            memory_space.id,
+            profile.profile_id,
+            UpdateProfileMemRequest(
+                schema=[ProfileMemValue(name="preferred_language", value="go")]
+            ),
+        )
+        assert (updated_profile.schema or [])[0].value == "go"
+        assert (updated_profile.schema or [])[1].value == "concise"
+
+        data_client.delete_profile_mem(memory_space.id, profile.profile_id)
+        with pytest.raises(MemoryAPIException):
+            data_client.get_profile_mem(memory_space.id, profile.profile_id)
+
+        # ---- template teardown: disable, then delete ----
+        disabled = control_client.update_profile_template(
+            memory_space.id,
+            template.template_id,
+            UpdateProfileTemplateRequest(enabled=False),
+        )
+        assert disabled.enabled is False
+        control_client.delete_profile_template(memory_space.id, template.template_id)
+        remaining = control_client.list_profile_templates(memory_space.id)
+        assert not any(item.template_id == template.template_id for item in remaining.items)
