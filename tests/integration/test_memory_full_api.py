@@ -21,9 +21,11 @@ import pytest
 
 from agentarts.sdk import MemoryClient
 from agentarts.sdk.memory import (
+    AsyncMemoryClient,
     CreateMemoryRequest,
     CreateProfileMemRequest,
     CreateProfileTemplateRequest,
+    MemoryListFilter,
     MemorySearchFilter,
     ProfileMemValue,
     ProfileTemplateSchema,
@@ -110,15 +112,27 @@ class TestMessageExtensions:
                 space_id=memory_space.id,
                 session_id=session.id,
                 messages=[
-                    TextMessage(role="user", content="full api message zero", id=fixed_id),
+                    # skip_extract: stored but excluded from memory extraction
+                    TextMessage(
+                        role="user",
+                        content="full api message zero",
+                        id=fixed_id,
+                        skip_extract=True,
+                    ),
                     *[
                         TextMessage(role="user", content=f"full api message {i}")
                         for i in range(1, 5)
                     ],
                 ],
+                # custom_extract_prompt requires is_force_extract=True server-side
+                is_force_extract=True,
+                custom_extract_prompt="Only extract long-term preferences; ignore e2e noise",
             )
             assert len(batch.items) == 5
             assert batch.items[0].id == fixed_id
+            # message-level id and skip_extract both echoed by the backend
+            assert batch.items[0].skip_extract is True
+            assert batch.items[1].skip_extract is False
 
             # descending order by seq: newest first
             desc = data_client.list_messages(
@@ -209,7 +223,13 @@ class TestMemoryRecordLifecycle:
         def _hit() -> bool:
             resp = data_client.search_memories(
                 memory_space.id,
-                MemorySearchFilter(query="Java", actor_id=actor_id, only_actived=True, top_k=10),
+                MemorySearchFilter(
+                    query="Java",
+                    actor_id=actor_id,
+                    only_actived=True,
+                    rerank=True,
+                    top_k=10,
+                ),
             )
             return any(r["record"].get("id") == created.id for r in resp.results)
 
@@ -327,3 +347,222 @@ class TestProfileLifecycle:
         control_client.delete_profile_template(memory_space.id, template.template_id)
         remaining = control_client.list_profile_templates(memory_space.id)
         assert not any(item.template_id == template.template_id for item in remaining.items)
+
+
+class TestMemoryListFilterForwarding:
+    """Verify sort_by / sort_order / memory_type actually reach the backend.
+
+    The service-layer filter whitelist silently dropped these before the fix.
+    """
+
+    def test_list_memories_sorted_desc(self, data_client, memory_space, actor_id):
+        space = data_client.get_space(memory_space.id)
+        strategy_id = None
+        for item in space.memory_strategies_builtin or []:
+            if isinstance(item, dict):
+                candidate = item.get("id") or item.get("strategy_id")
+                if candidate:
+                    strategy_id = candidate
+                    break
+        if strategy_id is None:
+            pytest.skip("space info carries no strategy id for create_memory")
+
+        created_ids = []
+        for i in range(2):
+            record = data_client.create_memory(
+                memory_space.id,
+                CreateMemoryRequest(
+                    content=f"sort order marker {i}",
+                    strategy_type="semantic",
+                    strategy_id=strategy_id,
+                    actor_id=actor_id,
+                ),
+            )
+            created_ids.append(record.id)
+
+        try:
+            # list_memories is read-after-write eventually consistent (probe
+            # showed ~2s index lag) — poll until both records are visible.
+            from tests.integration._helpers import wait_for
+
+            wait_for(
+                lambda: all(
+                    any(
+                        item.id == memory_id
+                        for item in data_client.list_memories(
+                            memory_space.id,
+                            filters=MemoryListFilter(
+                                actor_id=actor_id, sort_by="created_at", sort_order="desc"
+                            ),
+                        ).items
+                    )
+                    for memory_id in created_ids
+                ),
+                timeout=30,
+                interval=2,
+                desc="created memories visible in list_memories",
+            )
+
+            listed = data_client.list_memories(
+                memory_space.id,
+                filters=MemoryListFilter(
+                    actor_id=actor_id,
+                    memory_type="memory",
+                    sort_by="created_at",
+                    sort_order="desc",
+                ),
+            )
+            items = [item for item in listed.items if item.id in created_ids]
+            assert len(items) == 2
+            timestamps = [item.created_at or "" for item in items]
+            assert timestamps == sorted(
+                timestamps, reverse=True
+            ), "created_at must be non-increasing for sort_order=desc"
+
+            asc = data_client.list_memories(
+                memory_space.id,
+                filters=MemoryListFilter(actor_id=actor_id, sort_by="created_at", sort_order="asc"),
+            )
+            asc_items = [item for item in asc.items if item.id in created_ids]
+            asc_ts = [item.created_at or "" for item in asc_items]
+            assert asc_ts == sorted(asc_ts), "created_at must be non-decreasing for asc"
+        finally:
+            for memory_id in created_ids:
+                data_client.delete_memory(memory_space.id, memory_id)
+
+
+# --------------------------------------------------------------------------- #
+# AsyncMemoryClient full API surface (async transport path)
+# --------------------------------------------------------------------------- #
+
+
+class TestAsyncFullApi:
+    @pytest.mark.asyncio
+    async def test_async_memory_record_lifecycle(self, memory_space, actor_id):
+        space = MemoryClient(api_key=memory_space.api_key).get_space(memory_space.id)
+        strategy_id = None
+        for item in space.memory_strategies_builtin or []:
+            if isinstance(item, dict):
+                candidate = item.get("id") or item.get("strategy_id")
+                if candidate:
+                    strategy_id = candidate
+                    break
+        if strategy_id is None:
+            pytest.skip("space info carries no strategy id for create_memory")
+
+        async with AsyncMemoryClient(api_key=memory_space.api_key) as client:
+            created = await client.create_memory(
+                memory_space.id,
+                CreateMemoryRequest(
+                    content="async marker: user prefers Rust",
+                    strategy_type="semantic",
+                    strategy_id=strategy_id,
+                    actor_id=actor_id,
+                ),
+            )
+            assert created.id
+            assert created.content == "async marker: user prefers Rust"
+
+            fetched = await client.get_memory(memory_space.id, created.id)
+            assert fetched.id == created.id
+
+            updated = await client.update_memory(
+                memory_space.id,
+                created.id,
+                UpdateMemoryRequest(content="async marker: user prefers Zig"),
+            )
+            assert updated.content == "async marker: user prefers Zig"
+
+            await client.delete_memory(memory_space.id, created.id)
+            with pytest.raises(MemoryAPIException):
+                await client.get_memory(memory_space.id, created.id)
+
+    @pytest.mark.asyncio
+    async def test_async_profile_mem_and_cursor(self, memory_space, actor_id):
+        control = MemoryClient()
+        template = control.create_profile_template(
+            memory_space.id,
+            CreateProfileTemplateRequest(
+                name=unique_name("async-profile", ""),
+                scope_keys=["actor_id"],
+                prompt="async full api template",
+                schema=[
+                    ProfileTemplateSchema(
+                        name="preferred_language", type="enum", options=["java", "python", "go"]
+                    ),
+                ],
+                enabled=True,
+            ),
+        )
+        try:
+            async with AsyncMemoryClient(api_key=memory_space.api_key) as client:
+                scope = f"actor_id:{actor_id}"
+                profile = await client.create_profile_mem(
+                    memory_space.id,
+                    CreateProfileMemRequest(
+                        template_id=template.template_id,
+                        scope=scope,
+                        schema=[ProfileMemValue(name="preferred_language", value="java")],
+                    ),
+                )
+                assert profile.profile_id
+                assert profile.scope == scope
+
+                fetched = await client.get_profile_mem(memory_space.id, profile.profile_id)
+                assert fetched.profile_id == profile.profile_id
+
+                listed = await client.list_profile_mems(
+                    memory_space.id, template_id=template.template_id, scope=scope
+                )
+                assert any(item.profile_id == profile.profile_id for item in listed.items)
+
+                updated = await client.update_profile_mem(
+                    memory_space.id,
+                    profile.profile_id,
+                    UpdateProfileMemRequest(
+                        schema=[ProfileMemValue(name="preferred_language", value="go")]
+                    ),
+                )
+                assert (updated.schema or [])[0].value == "go"
+
+                await client.delete_profile_mem(memory_space.id, profile.profile_id)
+                with pytest.raises(MemoryAPIException):
+                    await client.get_profile_mem(memory_space.id, profile.profile_id)
+
+                # async cursor pagination on the message path as well
+                session = await client.create_memory_session(
+                    space_id=memory_space.id, actor_id=actor_id
+                )
+                try:
+                    await client.add_messages(
+                        space_id=memory_space.id,
+                        session_id=session.id,
+                        messages=[
+                            TextMessage(role="user", content=f"async msg {i}") for i in range(3)
+                        ],
+                    )
+                    seen, cursor, pages = [], None, 0
+                    while pages < 10:
+                        page = await client.list_messages(
+                            memory_space.id,
+                            session.id,
+                            limit=2,
+                            order="asc",
+                            sort_by="seq",
+                            cursor=cursor,
+                        )
+                        seen.extend(page.items)
+                        pages += 1
+                        if not page.has_more:
+                            break
+                        cursor = page.next_cursor
+                    assert len(seen) == 3
+                finally:
+                    await client.delete_session(memory_space.id, session.id)
+        finally:
+            control.update_profile_template(
+                memory_space.id,
+                template.template_id,
+                UpdateProfileTemplateRequest(enabled=False),
+            )
+            control.delete_profile_template(memory_space.id, template.template_id)
