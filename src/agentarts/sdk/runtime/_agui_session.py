@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
+from agentarts.sdk.utils.agui_input import is_tool_content
 from agentarts.sdk.utils.protocol_wire import check_event
 
 from ._agui_wire import encode
@@ -118,7 +119,6 @@ class AgentContext:
         self.checkpoint = deepcopy(record.get("checkpoint"))
         self._record, self._save = record, save
         self._publish, self._budget = publish, limit
-        self._tools = {tool["name"] for tool in body["tools"]}
         self._text_id: str | None = None
         self._outcome: Event | None = None
         self._open: dict[tuple[str, str], str | None] = {}
@@ -141,9 +141,7 @@ class AgentContext:
     def emit(self, event: Event) -> None:
         require(not (self._finished or self._failed), 500)
         try:
-            if event.get("type") == "TOOL_CALL_RESULT" and not isinstance(
-                event.get("content"), str
-            ):
+            if event.get("type") == "TOOL_CALL_RESULT" and not is_tool_content(event["content"]):
                 event = {**event, "content": encode(event["content"]).decode()}
             check_event(event)
             kind = event["type"]
@@ -416,6 +414,9 @@ class AgentContext:
             outcome = {"type": "cancelled"}
         if outcome["type"] == "interrupt":
             outcome = {"type": "interrupt", "interrupts": interrupts(outcome["interrupts"])}
+        # Managed Agent cannot accept client tool results in the next run.
+        if "pendingToolCallIds" in outcome:
+            outcome = {k: v for k, v in outcome.items() if k != "pendingToolCallIds"}
         terminal = dict(type="RUN_FINISHED", outcome=outcome, **ids)
         if "result" in reply and outcome["type"] != "cancelled":
             require(len(encode(reply["result"])) <= 1024**2, 500)
@@ -436,7 +437,7 @@ class AgentContext:
         self.emit({"type": "TEXT_MESSAGE_CONTENT", "messageId": self._text_id, "delta": delta})
 
     def call_tool(self, name: str, args: Any) -> str:
-        require(name in self._tools, 500)
+        """Emit tool call events. The Harness chooses and authorizes its own tools."""
         ident = str(uuid4())
         self.emit({"type": "TOOL_CALL_START", "toolCallId": ident, "toolCallName": name})
         self.emit({"type": "TOOL_CALL_ARGS", "toolCallId": ident, "delta": encode(args).decode()})

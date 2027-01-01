@@ -604,15 +604,81 @@ registration = mount_managed_agent(
 ### OpenAI Chat Completions
 
 - 官方客户端使用 `https://<gateway>/agents/<agent_name>/invocations/openai/v1`，通过 `default_headers` 或 `extra_headers` 传会话头。HTTP 请求允许省略 `model`，官方客户端可以填写 `agentarts`。指定具体名称必须与 `bound_model` 一致。每次返回一个候选。
-- `messages` 只接受按顺序排列的 user 消息，支持文本、图片、音频和文件。适配器接收原始参数，无需 SDK 代填模型或推理档位。`reasoning_efforts=()` 表示不支持指定档位，省略该配置时由适配器判断。对无法支持的参数应主动抛出 `OpenAIChatError(400, "unsupported_parameter", param="字段路径")`。
-- 非流式返回 `chat.completion`。流式返回 `chat.completion.chunk`，首帧带 `delta.role=assistant`，全程保持相同的 id、created、model。结束原因为 `stop` 或 `tool_calls`。当前输入只支持 user，未定义客户端用 tool 角色回传结果的闭环。
-- 按 [OpenAI 流式用量规则](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 处理 `stream_options.include_usage`。启用后普通帧的 usage 为 null，适配器在结束帧后提供 `choices=[]` 和真实用量。无法提供时应在首帧前拒绝该选项。SDK 负责写入 `[DONE]`。建流后失败发送 error 帧并关闭，省略正常结束标记。
+- `messages` 只接受按顺序排列的 user 消息，支持文本、图片、音频和文件。普通对话只传本轮输入，历史由 Harness 管理。客户端和服务端都将顶层 `reasoning_effort: null` 视为未传，不补默认档位，也不修改调用者的原始字典。字符串 `"none"` 是明确的档位，仍要校验模型能力。`reasoning_efforts=()` 表示不支持指定档位，省略该配置时由适配器判断。对无法支持的参数应主动抛出 `OpenAIChatError(400, "unsupported_parameter", param="字段路径")`。
+- 图片片段中的 `image_url.url` 必须是至少包含一个非空白字符的字符串。SDK 原样透传，保留首尾空格，不校验 URI 格式或下载图片。Harness 决定是否支持完整 URL、Base64 Data URL 或自定义资源标识，并检查资源可用性。`detail` 仍按枚举校验。
+- 文件内容片段要求 `type=file` 和 `file` 对象。`file_id`、`file_data`、`filename` 均为可选字符串。SDK 不读取本地文件，不检查字段组合。Harness 负责判断文件是否可用。对接 [OpenAI Chat Completions](https://developers.openai.com/api/docs/guides/file-inputs) 时请通过上传后的文件 ID 或 Base64 数据提供 PDF，仅传文件名无法提供文件内容。
+- 除明确禁止的字段外，SDK 只校验 `model`、`messages`、`stream`、`stream_options` 和 `reasoning_effort` 及其已定义的子字段。`query` 和 `agent_config` 属于 Managed Chat，在此接口中禁用。
+- `temperature`、`n`、`response_format`、`stream_options.include_obfuscation` 等未定义参数和自定义扩展均原样传给 Harness，由 Harness 决定如何校验和处理。响应仍只允许一个候选。不能满足多候选请求时，Harness 应返回参数错误。
+- 非流式返回 `chat.completion`。Harness 未提供用量或返回 `usage=None` 时，服务端省略 `usage` 字段。已有的用量统计原样保留，包括值为 0 的计数。
+- 流式返回 `chat.completion.chunk`，首帧带 `delta.role=assistant`，全程保持相同的 id、created、model。中间帧的 `finish_reason` 为 `null`，正常结束时仅允许 `stop`。
+- Python 客户端 `RuntimeClient.invoke_openai_chat` 会校验完整响应和每个流式数据块。必填字段缺失、标识变化、候选数量或用量结构错误会抛出 `RuntimeProtocolError`。响应中允许扩展的对象保留额外字段，`message` 和 `delta` 仅允许 `role`、`content`。
+- 使用 `with` 并读取流直到迭代结束。流内返回错误、收到 `[DONE]` 前缺少 `stop` 或连接在 `[DONE]` 前结束时会抛出 `RuntimeStreamError`。已收到的片段可能只是部分答复，提前退出迭代无法验证完整性。
+- Harness 在内部完成工具调用，只输出最终答复或其文本片段。HTTP 请求包含 `tools`、`tool_choice`、`parallel_tool_calls`、`functions` 或 `function_call` 时返回 400 和对应的 `error.param`，Python 客户端会在发送前拒绝这些参数。适配器应先处理模型返回的工具请求，再向 SDK 提交文本答复。
+- 设置 `stream_options.include_usage=true` 时，普通帧和 `stop` 帧的 `usage` 均为 `null`。Harness 有真实统计时，在 `stop` 帧之后追加一帧 `choices=[]` 和用量对象。没有统计时，Harness 在 `stop` 帧后正常结束迭代，SDK 直接写入 `[DONE]`。无需补零或发送空用量帧。未开启时不返回 `usage`。开启后，客户端也接受普通帧和结束帧省略 `usage` 的写法。缺少 `stop` 或用量帧格式错误仍按流异常处理。
 
 ### AG-UI
 
-- 执行请求必须带 `threadId`、`runId`、`messages`、`state`、`tools`、`context`、`forwardedProps`。普通执行使用新 runId 和 user 消息。无额外配置时使用空对象或空数组。`X-Channel-Id` 通过 `ctx.channel_id` 传入，默认 web。
-- 执行、续传和停止均要求会话头与 threadId 一致。首帧为 `id: 0` 的 RUN_STARTED。续传沿用两个 ID，清空 messages，在 `forwardedProps.agentarts.attach.afterSequence` 填最后完整收到的序号。仅原实例仍在执行且缓存可用时补发更大的序号，每次执行仅允许一个接收连接。
-- 停止只需两个 ID。活动流收到 `RUN_ERROR` 和 `RUN_CANCELLED`。已结束且记录仍在时重复停止返回 204，未知记录返回 404。用量放在终态事件的 usage 数组。原有人工续答扩展 `resume` 仅用于已发出中断的执行，与断线续传不同。
+- 执行请求必须带 `threadId`、`runId`、`messages`、`state`、`context`、`forwardedProps`。普通执行使用新 runId 和 user 消息。无额外配置时使用空对象或空数组。`X-Channel-Id` 通过 `ctx.channel_id` 传入，默认 web。
+- 执行、续传和停止均要求会话头与 threadId 一致。新执行通常从 `id: 0` 的 RUN_STARTED 开始。客户端也接受首帧 RUN_ERROR。续传沿用两个 ID，清空 messages，在 `forwardedProps.agentarts.attach.afterSequence` 填最后完整收到的序号。仅原实例仍在执行且缓存可用时补发更大的序号，每次执行仅允许一个接收连接。
+- AgentArts 扩展接口 `POST /ag-ui/agent/stop` 的请求体只需 threadId 和 runId。204 表示已受理或执行已结束，未知记录返回 404。请读取原事件流的终态。正常取消或达到执行时限且能有序收尾时，收到 `RUN_FINISHED` 和 `outcome.type=cancelled`，可带 usage，不带 result 或待答中断。无法有序收尾时收到 `RUN_ERROR`。旧版客户端若只判断 `RUN_CANCELLED`，需补充对 cancelled 终态的判断。参见 [AG-UI 1.0 生命周期](https://docs.ag-ui.com/spec/1.0/events/lifecycle#cancelled-runs)。
+- 按 [AG-UI 1.0 HTTP/SSE 规范](https://docs.ag-ui.com/spec/1.0/basic/transports/http-sse#errors)，建流前失败返回 HTTP 错误。建流后失败发送 `RUN_ERROR`，message 必填，code 可选。HTTP 200 仅表示已建流，未收到终态就断开应当视为流不完整。请将迭代器读到结束。若 RUN_FINISHED 后又收到 RUN_ERROR，以最后的错误为准。提前退出请使用 with 释放连接。
+- 两个 POST 接口的 SDK 错误体均为 JSON，例如 `{"error":{"code":"ORIGIN_NOT_ALLOWED","message":"Origin not allowed"}}`。平台网关可能返回其他结构。公共状态包括 400 参数无效、401 鉴权失败、403 来源不允许、404 找不到执行、408 读取请求体超时或中断、413 内容超限、415 媒体类型不支持、500 内部错误、503 运行时正在关闭。执行接口还可能返回 409 执行冲突、429 容量不足。
+- `threadId` 与会话头一致，长度为 1～64 个字符，仅允许英文字母、数字、下划线和连字符。`runId`、可选的 `parentRunId`、Harness 返回的中断 `id` 和人工续答的 `interruptId` 均为 1～128 个字符。`runId` 不允许 ASCII 控制字符。
+- 标识符不会被截断。无效的执行、停止或续答请求返回 HTTP 400。Harness 返回无效的中断 ID 时，当前执行以 `RUN_ERROR` 结束，不发布该中断。
+
+#### 请求扩展字段
+
+将自定义参数放在 `forwardedProps` 中。SDK 保留自定义数据，`forwardedProps.agentarts` 供平台续传等功能使用。未约定的顶层字段不保证透传。
+
+本期仅支持服务端工具。即使 Harness 提供了 `outcome.pendingToolCallIds`，SDK 也会在发送执行终态前移除此字段。不要让前端通过 `role: tool` 回传结果。
+
+`tools` 是可选扩展。传入时，SDK 原样交给 Harness，不校验其内部结构，也不把它作为授权依据。省略时不补默认值。Harness 负责选择、授权和执行工具。`ctx.call_tool()` 只产生工具调用事件，与请求中的工具列表无关。
+
+客户端传入 `protocolVersion` 时，Python SDK 原样转交给 Harness，省略时不填默认值。SDK 不进行版本协商，传入该字段不会切换协议。`RUN_STARTED.protocolVersion` 仍由事件生产者声明，SDK 不会自动回显请求值。
+
+#### 文本和推理分片
+
+Harness 决定每个 `delta` 的长度。SDK 不按字符数自动拆分。`TEXT_MESSAGE_CHUNK` 和 `REASONING_MESSAGE_CHUNK` 会展开成对应的开始、内容和结束事件，每个 `delta` 保留原有边界。
+
+Python SDK 对每个输出事件的完整 JSON 按 UTF-8 编码计量，上限为 1 MiB（1,048,576 字节）。事件类型、消息 ID、元数据和 JSON 转义都占用空间。预计超限时，请在 Harness 中分片并复用同一 `messageId`。超限会导致当前执行返回 `RUN_ERROR`。
+
+#### 工具的多模态结果
+
+通过 `ctx.tool_result(call_id, content)` 或直接发送 `TOOL_CALL_RESULT` 返回工具结果。字符串保持原样。符合 `AguiContentPart` 的数组在事件流和 `ctx.messages` 中都保留数组结构、顺序和元数据。普通 JSON 对象和其他业务列表沿用 JSON 字符串格式。
+
+```python
+ctx.tool_result(call_id, [
+    {"type": "text", "text": "生成的报表"},
+    {"type": "image", "source": {"type": "url", "value": "https://example.com/report.png"}},
+    {"type": "document", "source": {"type": "file", "value": "report-id"}},
+])
+```
+
+数组允许 0 到 1000 项，支持 `text`、`image`、`audio`、`video` 和 `document`。媒体来源支持 `url`、`file` 和 `data`，使用 `data` 时必须包含 `mimeType`。单个事件编码后仍受 1 MiB 限制，大文件建议使用 URL 或文件引用。
+
+#### 人工续答（Resume）
+
+1. Harness 调用 `ctx.interrupt(questions, checkpoint)` 保存待答问题和恢复所需的状态。客户端收到 `RUN_FINISHED` 且 `outcome.type=interrupt` 后，读取 `outcome.interrupts`。原执行和 SSE 连接已结束。
+2. 用相同身份、会话头和 `threadId` 再次请求 `POST /ag-ui/agent`，使用新的 `runId`。无新消息时传 `messages: []`，不要携带 `forwardedProps.agentarts.attach`。新执行从事件序号 0 开始。
+3. 每个待处理中断对应一个 `resume` 条目。Harness 从 `ctx.resume` 读取答复，从 `ctx.checkpoint` 恢复业务状态，并按自己的 `responseSchema` 校验答案。
+
+在本地 EchoHarness 中，发送用户消息 `/approve-demo` 触发一次模拟审批。假设返回的中断 ID 为 `approval-001`，会话头为 `sess-002`，可按下例续答。实际调用请替换为服务端返回的 ID。
+
+```json
+{
+  "threadId": "sess-002",
+  "runId": "run-003",
+  "messages": [],
+  "state": {},
+  "context": [],
+  "forwardedProps": {},
+  "resume": [{"interruptId": "approval-001", "status": "resolved", "payload": true}]
+}
+```
+
+本例用布尔值表示审批结果。`resolved` 配合 `true` 表示批准，配合 `false` 表示拒绝。放弃回答时使用 `cancelled` 并省略 `payload`。每种结果都需要重新触发一次审批。可选的 `metadata` 对象随答复传给 Harness。
+
+漏答返回 `INCOMPLETE_RESUME`，中断 ID 重复、未知或已经消费返回 `INVALID_RESUME`，对过期中断提交 `resolved` 返回 `EXPIRED_INTERRUPT`。这些情况均返回 HTTP 400。复用已有的执行 ID 会返回 HTTP 409 和 `RUN_ALREADY_EXISTS`。
 
 ### 本地验证
 
@@ -624,4 +690,4 @@ python examples/managed_agent/verify.py --spec ../api.yaml --openai
 python -m pytest -o addopts= -q tests/unit/sdk/runtime tests/unit/sdk/service tests/unit/sdk/utils/test_agui_wire.py
 ```
 
-当前暂定版 YAML 的示例校验结果为 9 个请求、5 个响应。脚本检查的是示例与 SDK 的兼容性，不覆盖 OpenAPI 全部约束。预期输出包含 7 条 PASS 路径和 `PASS non-deprecated methods and paths 7`。回环测试覆盖对话、提问续答、临时配置、空闲中断回执、历史、OpenAI 和 AG-UI 执行与重复停止。运行中断、断线续传、认证失败、无效参数及跨会话隔离由单元测试覆盖。Echo 的用量按本地空白分词计算，不能用于推断实际模型消耗。
+当前暂定版 YAML 的示例校验结果为 12 个请求、9 个响应。脚本检查的是示例与 SDK 的兼容性，不覆盖 OpenAPI 全部约束。预期输出包含 7 条 PASS 路径和 `PASS non-deprecated methods and paths 7`。回环测试覆盖对话、提问续答、临时配置、空闲中断回执、历史、OpenAI、AG-UI 执行与重复停止，以及人工审批的批准、拒绝和取消。运行中断、断线续传、认证失败、无效参数及跨会话隔离由单元测试覆盖。Echo 的用量按本地空白分词计算，不能用于推断实际模型消耗。

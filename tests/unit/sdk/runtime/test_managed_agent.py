@@ -15,7 +15,6 @@ RUN = {
     "threadId": "session",
     "runId": "r",
     "messages": [{"id": "x", **MSG}],
-    "tools": [],
     "context": [],
     "state": {},
     "forwardedProps": {},
@@ -40,6 +39,7 @@ class Harness:
         return {"ok": False, "request_id": ctx.request_id}
 
     def run_agui(self, body, ctx):
+        self.received = body
         ctx.emit_text(f"{ctx.channel_id}/{ctx.user_id}")
 
     def openai_chat(self, body, ctx):
@@ -115,6 +115,40 @@ def test_all_routes(client):
     assert http.post(AG + "/stop", json={"threadId": "session", "runId": "r"}).status_code == 204
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_null_reasoning_effort_omitted_before_dispatch(client, stream):
+    http, harness = client
+    expected = {"messages": [MSG], "stream": stream, "extra": {"reasoning_effort": None}}
+    response = http.post(AI, json={**expected, "reasoning_effort": None})
+    assert response.status_code == 200
+    assert harness.received == expected
+
+
+def test_none_reasoning_effort_still_checks_capabilities(client):
+    http, harness = client
+    response = http.post(AI, json={"messages": [MSG], "reasoning_effort": "none"})
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "reasoning_effort"
+    assert not hasattr(harness, "received")
+
+
+def test_openai_harness_receives_stream_extensions(client):
+    http, harness = client
+    body = {
+        "messages": [MSG],
+        "stream": True,
+        "stream_options": {"include_usage": True, "include_obfuscation": "custom"},
+        "n": 2,
+        "vendor_options": {"mode": "自定义", "values": [False, None, 3]},
+    }
+    response = http.post(AI, json=body)
+    assert response.status_code == 200
+    assert harness.received == body
+    chunks = list(frames([response.content], openai=True))
+    assert chunks[-2]["data"]["usage"]["total_tokens"] == 2
+    assert chunks[-1] == {"done": True}
+
+
 @pytest.mark.parametrize("option", [None, False, True])
 def test_usage(client, option):
     http, _ = client
@@ -138,7 +172,7 @@ def test_usage(client, option):
     [
         ("model", "other", "model"),
         ("model", " ", "model"),
-        ("n", 2, "n"),
+        ("stream", 1, "stream"),
         ("messages", [{"role": "assistant", "content": "x"}], "messages[0].role"),
         ("reasoning_effort", "medium", "reasoning_effort"),
         ("reasoning_effort", "bogus", "reasoning_effort"),
@@ -160,12 +194,75 @@ def test_agui_required(client, key):
     assert http.post(AG, json={k: v for k, v in RUN.items() if k != key}).status_code == 400
 
 
+@pytest.mark.parametrize(
+    "extension",
+    [
+        {},
+        {"tools": None},
+        {"tools": []},
+        {"tools": "custom"},
+        {"tools": {"provider": {"options": [True, None, 3]}}},
+        {"tools": [{"name": "x", "description": "d", "parameters": [], "extra": True}]},
+        {"tools": [{"name": "n"}]},
+        {"tools": [{"name": "x", "description": "d", "unknown": {"field": "kept"}}]},
+    ],
+)
+def test_agui_tools_passthrough(client, extension):
+    http, harness = client
+    response = http.post(AG, json={**RUN, **extension})
+    assert response.status_code == 200
+    assert list(frames([response.content]))[-1]["data"]["type"] == "RUN_FINISHED"
+    assert ("tools" in harness.received) == ("tools" in extension)
+    assert harness.received.get("tools") == extension.get("tools")
+
+
+@pytest.mark.parametrize(
+    "file",
+    [{}, {"filename": "report.pdf"}, {"file_data": "YQ=="}, {"file_id": "file-1"}],
+)
+def test_openai_file_fields_are_optional(client, file):
+    http, harness = client
+    body = {"messages": [{"role": "user", "content": [{"type": "file", "file": file}]}]}
+    assert http.post(AI, json=body).status_code == 200
+    assert harness.received == body
+
+
+@pytest.mark.parametrize("file", [None, {"filename": 1}, {"file_id": False}, {"file_data": []}])
+def test_openai_file_types_checked_before_dispatch(client, file):
+    http, harness = client
+    body = {"messages": [{"role": "user", "content": [{"type": "file", "file": file}]}]}
+    assert http.post(AI, json=body).status_code == 400
+    assert not hasattr(harness, "received")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["https://example.invalid/a.png", "data:image/png;base64,YQ==", "  图片资源 01  "],
+)
+def test_image_url_preserved_for_harness(client, value):
+    http, harness = client
+    part = {"type": "image_url", "image_url": {"url": value, "detail": "auto"}}
+    body = {"messages": [{"role": "user", "content": [part]}]}
+    assert http.post(AI, json=body).status_code == 200
+    assert harness.received == body
+
+
+@pytest.mark.parametrize("image", [{}, {"url": None}, {"url": ""}, {"url": " \t\n　"}, {"url": 1}])
+def test_image_url_requires_nonblank_string(client, image):
+    http, harness = client
+    part = {"type": "image_url", "image_url": image}
+    body = {"messages": [{"role": "user", "content": [part]}]}
+    response = http.post(AI, json=body)
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "messages[0].content[0].image_url.url"
+    assert not hasattr(harness, "received")
+
+
 def test_agui_guards_and_default_channel(client):
     http, _ = client
     for patch in (
         {"messages": [{**MSG, "role": "assistant", "id": "a"}]},
         {"messages": [], "forwardedProps": {"agentcore": {"attach": {"afterSequence": 0}}}},
-        {"tools": [{"name": "x", "description": "d", "parameters": []}]},
         {"forwardedProps": {"agentarts": {"attach": {"afterSequence": 1}}}},
     ):
         assert http.post(AG, json={**RUN, **patch}).status_code == 400

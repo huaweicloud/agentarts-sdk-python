@@ -195,30 +195,31 @@ def attach_sequence(body: dict[str, Any]) -> int | None:
     return after
 
 
+def valid_agui_id(field: str, value: Any) -> bool:
+    """Apply the same identifier bounds to run requests and events."""
+    if not isinstance(value, str):
+        return False
+    if field == "threadId":
+        return re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) is not None
+    if field == "runId":
+        return re.fullmatch(r"[^\x00-\x1f\x7f]{1,128}", value) is not None
+    return 1 <= len(value) <= 128
+
+
 def check_input(body: dict[str, Any]) -> None:
     """Validate a run, replacing only the top-level request after successful parsing."""
     p = _Parser(managed=True)
     for field in ("state", "forwardedProps"):
         p.expect(body.get(field, _MISSING), [field], "object")
-    for field in ("context", "tools"):
-        if field not in body:
-            p.issue([field])
-    clean = p.obj(body, [], _ROOT, "threadId runId", "parentRunId protocolVersion")
-    for k in ("threadId", "runId"):
-        value = clean.get(k)
-        if isinstance(value, str) and (
-            not value or len(value) > 128 or re.search(r"[\x00-\x1f\x7f]", value)
-        ):
+    if "context" not in body:
+        p.issue(["context"])
+    # Keep tools and protocolVersion opaque. Only the Harness interprets them.
+    clean = p.obj(body, [], _ROOT, "threadId runId", "parentRunId")
+    for k in ("threadId", "runId", "parentRunId"):
+        if isinstance(clean.get(k), str) and not valid_agui_id(k, clean[k]):
             p.issue([k])
-    if isinstance(clean.get("threadId"), str) and not re.fullmatch(
-        r"[A-Za-z0-9_-]{1,64}", clean["threadId"]
-    ):
-        p.issue(["threadId"])
-    if isinstance(clean.get("parentRunId"), str) and not 1 <= len(clean["parentRunId"]) <= 128:
-        p.issue(["parentRunId"])
     clean["messages"] = p.messages(clean.get("messages", _MISSING))
     for field, keys, required in (
-        ("tools", "name description parameters metadata", "name description"),
         ("context", "description value", "description value"),
         ("resume", "interruptId status payload metadata", "interruptId status"),
     ):
@@ -227,10 +228,12 @@ def check_input(body: dict[str, Any]) -> None:
         entries = []
         for i, item in enumerate(p.items(clean.get(field, []), [field])):
             obj = p.obj(item, [field, i], keys, required)
-            if field == "tools" and "parameters" in obj:
-                p.expect(obj["parameters"], [field, i, "parameters"], "object")
-            if field == "resume" and obj.get("status") not in ("resolved", "cancelled"):
-                p.issue([field, i, "status"])
+            if field == "resume":
+                ident = obj.get("interruptId")
+                if isinstance(ident, str) and not valid_agui_id("interruptId", ident):
+                    p.issue([field, i, "interruptId"])
+                if obj.get("status") not in ("resolved", "cancelled"):
+                    p.issue([field, i, "status"])
             entries.append(obj)
         clean[field] = entries
     if p.errors:
@@ -238,11 +241,26 @@ def check_input(body: dict[str, Any]) -> None:
     after = attach_sequence(clean)
     if after is None and not clean["messages"] and not clean.get("resume"):
         raise AguiInputError([])
-    version = re.fullmatch(r"([0-9]+)\.[0-9]+", clean.get("protocolVersion", "1.0"))
-    if version and version[1].lstrip("0") != "1":
-        raise AguiInputError([], "UNSUPPORTED_VERSION", "Unsupported AG-UI major version")
     body.clear()
     body.update(clean)
+
+
+def is_tool_content(value: Any) -> bool:
+    """Recognize text or a complete ContentPart array without projecting away extensions."""
+    if isinstance(value, str):
+        return True
+    if not isinstance(value, list) or len(value) > 1000:
+        return False
+    parser = _Parser()
+    parts = parser.parts(value, ["content"])
+    if parser.errors:
+        return False
+    return all(
+        ("id" not in part or 1 <= len(part["id"]) <= 128)
+        and isinstance(part.get("metadata", {}), dict)
+        and len(part.get("text", "")) <= 1048576
+        for part in parts
+    )
 
 
 def check_messages(messages: Any) -> list[dict[str, Any]]:

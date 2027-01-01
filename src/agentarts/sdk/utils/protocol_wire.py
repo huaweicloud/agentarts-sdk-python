@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from urllib.parse import unquote_plus, urlsplit
 
 from .agui_input import check_input as check_input  # noqa: PLC0414 - public wire API
-from .agui_input import check_messages
+from .agui_input import check_messages, valid_agui_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -223,7 +223,7 @@ def _usage_valid(usage: Any) -> bool:
 def _valid_interrupt(item: Any) -> bool:
     return (
         isinstance(item, dict)
-        and isinstance(item.get("id"), str)
+        and valid_agui_id("interruptId", item.get("id"))
         and isinstance(item.get("reason"), str)
         and all(
             isinstance(item[k], str)
@@ -244,6 +244,10 @@ def check_event(data: Any) -> None:
     kind = data["type"]
     if any(not isinstance(data.get(k), str) for k in _FIELDS[kind].split()):
         raise RuntimeProtocolError("Invalid AG-UI event fields")
+    if kind in ("RUN_STARTED", "RUN_FINISHED") and any(
+        not valid_agui_id(k, data[k]) for k in ("threadId", "runId", "parentRunId") if k in data
+    ):
+        raise RuntimeProtocolError("Invalid AG-UI run identifier")
     if any(
         k in data and not isinstance(data[k], str)
         for k in (
@@ -256,6 +260,8 @@ def check_event(data: Any) -> None:
         )
     ):
         raise RuntimeProtocolError("Invalid AG-UI identifier")
+    if kind == "RUN_ERROR" and "code" in data and not isinstance(data["code"], str):
+        raise RuntimeProtocolError("Invalid RUN_ERROR code")
     if kind.endswith("_CHUNK") and any(
         k in data and not isinstance(data[k], str)
         for k in ("messageId", "delta", "toolCallId", "toolCallName", "name")

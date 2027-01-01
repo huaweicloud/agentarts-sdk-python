@@ -6,6 +6,7 @@ import hmac
 import os
 import time
 from collections import defaultdict
+from uuid import uuid4
 
 from agentarts.sdk.runtime import (
     AgentArtsRuntimeApp,
@@ -121,6 +122,24 @@ class EchoHarness:
         return chunks()
 
     def run_agui(self, body, ctx):
+        if ctx.resume:
+            answer = ctx.resume[0]
+            if answer["status"] == "cancelled":
+                decision = "cancelled"
+            elif type(answer.get("payload")) is bool:
+                decision = "approved" if answer["payload"] else "declined"
+            else:
+                # Keep the question pending if the answer violates responseSchema.
+                return ctx.interrupt([ctx.checkpoint["question"]], ctx.checkpoint)
+            return {"result": {"action": ctx.checkpoint["action"], "decision": decision}}
+        if len(body["messages"]) == 1 and body["messages"][0]["content"] == "/approve-demo":
+            question = {
+                "id": str(uuid4()),
+                "reason": "approval",
+                "message": "Approve demo?",
+                "responseSchema": {"type": "boolean"},
+            }
+            return ctx.interrupt([question], {"action": "demo", "question": question})
         for message in body["messages"]:
             content = message["content"]
             if isinstance(content, str):
@@ -130,6 +149,7 @@ class EchoHarness:
                     ctx.emit_text(
                         part["text"] if part["type"] == "text" else "[" + part["type"] + "]"
                     )
+        return None
 
 
 def create_app(token: str) -> AgentArtsRuntimeApp:

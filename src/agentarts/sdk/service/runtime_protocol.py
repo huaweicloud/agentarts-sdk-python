@@ -9,6 +9,7 @@ from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
+    from agentarts.sdk.runtime._openai_chat import Completion
     from agentarts.sdk.service.http_client import RequestResult
 
 from agentarts.sdk.service.http_client import APIException, SignMode
@@ -24,6 +25,13 @@ from agentarts.sdk.utils.protocol_wire import (
 )
 
 
+def _openai_answer(row: dict[str, Any], completion: Completion) -> dict[str, Any]:
+    try:
+        return completion.accept_wire(row)
+    except ValueError:
+        raise RuntimeProtocolError("Invalid OpenAI assistant response") from None
+
+
 class ProtocolStream(AbstractContextManager, Iterator[dict[str, Any]]):
     """Closeable iterator. Use a with block if consumption may end early."""
 
@@ -34,15 +42,24 @@ class ProtocolStream(AbstractContextManager, Iterator[dict[str, Any]]):
         after: int,
         *,
         openai: bool = False,
+        include_usage: bool = False,
         secrets: list[str] | None = None,
     ) -> None:
         self.result = result
         self.run = run
         self.sequence = after
         self.openai = openai
+        self._completion: Completion | None = None
+        if openai:
+            from agentarts.sdk.runtime._openai_chat import Completion
+
+            self._completion = Completion(
+                {"stream": True, "stream_options": {"include_usage": include_usage}}
+            )
         self.secrets = secrets or []
         self.frames = frames(result.iter_bytes(), openai=openai)
         self.closed = False
+        self._agui_finished = False
 
     def __exit__(self, *exc: object) -> None:
         self.close()
@@ -58,47 +75,47 @@ class ProtocolStream(AbstractContextManager, Iterator[dict[str, Any]]):
         try:
             frame = next(self.frames)
             if frame.get("done"):
+                if self._completion is not None:
+                    try:
+                        self._completion.end()
+                    except ValueError:
+                        raise RuntimeStreamError("Chat stream reached [DONE] before stop") from None
                 self.close()
                 raise StopIteration
             data = frame["data"]
             if self.run is None:
-                if not self.openai:
+                if self._completion is None:
                     if frame["event"] == "chat.error":
                         frame["data"] = redact(data, self.secrets)
                     return frame
                 if isinstance(data, dict) and "error" in data:
                     raise RuntimeStreamError("Chat completion failed")
-                if (
-                    not isinstance(data, dict)
-                    or data.get("object") != "chat.completion.chunk"
-                    or not isinstance(data.get("choices"), list)
-                ):
-                    raise RuntimeProtocolError("Invalid Chat Completions chunk")
-                return data
-            raw = frame.get("id", "")
-            if not re.fullmatch("[0-9]{1,19}", raw) or not self.sequence < int(raw) < 2**63:
-                raise RuntimeProtocolError("Invalid AG-UI event sequence")
-            if self.sequence == -1 and (
-                raw != "0" or not isinstance(data, dict) or data.get("type") != "RUN_STARTED"
-            ):
-                raise RuntimeProtocolError("Missing initial RUN_STARTED")
-            self.sequence = int(raw)
+                return _openai_answer(data, self._completion)
             check_event(data)
             kind = data["type"]
+            if self._agui_finished and kind != "RUN_ERROR":
+                raise RuntimeProtocolError("Unexpected event after RUN_FINISHED for this run")
+            # A transport may open with RUN_ERROR, without an AgentArts replay cursor.
+            raw = frame.get("id", str(self.sequence + 1) if kind == "RUN_ERROR" else "")
+            if not re.fullmatch("[0-9]{1,19}", raw) or not self.sequence < int(raw) < 2**63:
+                raise RuntimeProtocolError("Invalid AG-UI event sequence")
+            if self.sequence == -1 and (raw != "0" or kind not in ("RUN_STARTED", "RUN_ERROR")):
+                raise RuntimeProtocolError("Expected initial RUN_STARTED or RUN_ERROR")
+            self.sequence = int(raw)
             if (
                 kind in ("RUN_STARTED", "RUN_FINISHED")
                 and (data.get("threadId"), data.get("runId")) != self.run
             ):
                 msg = "Mismatched AG-UI thread or run"
                 raise RuntimeProtocolError(msg)
-            if kind == "RUN_ERROR" and not isinstance(data.get("message"), str):
-                msg = "Invalid RUN_ERROR"
-                raise RuntimeProtocolError(msg)
-            if kind in ("RUN_FINISHED", "RUN_ERROR"):
+            # AG-UI allows a late failure while flushing a completed run.
+            if kind == "RUN_FINISHED":
+                self._agui_finished = True
+            elif kind == "RUN_ERROR":
                 self.close()
             return {"id": self.sequence, "data": data}
         except StopIteration:
-            if self.closed or (self.run is None and not self.openai):
+            if self.closed or self._agui_finished or (self.run is None and not self.openai):
                 self.close()
                 raise
             self.close()
@@ -248,6 +265,7 @@ class RuntimeProtocols:
                 raise ValueError(msg)
             headers["Content-Type"] = "application/json"
         run = None
+        include_usage = False
         after = -1
         params: dict[str, Any] = {}
         if op == "history" and page_idx is not None:
@@ -276,11 +294,12 @@ class RuntimeProtocols:
                 if cursor is not None:
                     after = cursor
         elif op == "openai":
-            from agentarts.sdk.runtime._openai_chat import validate
+            from agentarts.sdk.runtime._openai_chat import Completion, validate
 
             path = "/openai/v1/chat/completions"
             assert body is not None
-            validate(body)
+            body = validate(body)
+            include_usage = body.get("stream_options", {}).get("include_usage", False)
         elif (
             op == "interrupt"
             and body is not None
@@ -332,7 +351,14 @@ class RuntimeProtocols:
                 ):
                     reason = "Expected text/event-stream"
                     raise RuntimeProtocolError(reason)
-                return ProtocolStream(result, run, after, openai=op == "openai", secrets=secrets)
+                return ProtocolStream(
+                    result,
+                    run,
+                    after,
+                    openai=op == "openai",
+                    include_usage=include_usage,
+                    secrets=secrets,
+                )
             if op == "stop":
                 if result.status_code != 204:
                     raise RuntimeProtocolError("Expected HTTP 204")
@@ -346,10 +372,9 @@ class RuntimeProtocols:
                     response.get("request_id"), str
                 ):
                     raise RuntimeProtocolError("Invalid interrupt response")
-            elif response.get("object") != "chat.completion" or not isinstance(
-                response.get("choices"), list
-            ):
-                raise RuntimeProtocolError("Invalid Chat Completions response")
+            elif op == "openai":
+                assert body is not None
+                response = _openai_answer(response, Completion(body))
             result.close()
             return response
         except Exception:

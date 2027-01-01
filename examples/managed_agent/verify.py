@@ -63,7 +63,6 @@ def verify(url, token, calls):
     run = {
         **ids,
         "state": {},
-        "tools": [],
         "context": [],
         "forwardedProps": {},
         "messages": [{"id": "1", **body["messages"][0]}],
@@ -74,9 +73,37 @@ def verify(url, token, calls):
         assert events[-1]["data"]["type"] == "RUN_FINISHED"
     for _ in range(2):
         assert client.stop_agui(name, session, ids) is None
+    verify_agui_resume(client, name, run)
     assert len(calls) == 7
     for method, path in sorted(calls):
         print("PASS", method, path)
+
+
+def verify_agui_resume(client, name, run):
+    for expected, payload in (("approved", True), ("declined", False), ("cancelled", None)):
+        session = "approval-" + expected
+        start = {
+            **run,
+            "threadId": session,
+            "runId": "ask",
+            "messages": [{"id": "request", "role": "user", "content": "/approve-demo"}],
+        }
+        with client.invoke_agui(name, session, start) as stream:
+            outcome = list(stream)[-1]["data"]["outcome"]
+        assert outcome["type"] == "interrupt"
+        answer = {"interruptId": outcome["interrupts"][0]["id"], "status": "cancelled"}
+        if payload is not None:
+            answer.update(status="resolved", payload=payload)
+        resume = {**start, "runId": "answer", "messages": [], "resume": [answer]}
+        with client.invoke_agui(name, session, resume) as stream:
+            rows = list(stream)
+        assert rows[0]["id"] == 0
+        assert rows[0]["data"]["runId"] == "answer"
+        terminal = rows[-1]["data"]
+        assert terminal["type"] == "RUN_FINISHED"
+        assert terminal["outcome"]["type"] == "success"
+        assert terminal["result"] == {"decision": expected, "action": "demo"}
+        print("PASS AG-UI resume", expected)
 
 
 def verify_openai(url, token):
@@ -135,28 +162,46 @@ def check_examples(spec):
         if "/openai/" in path:
             content = op["responses"]["200"]["content"]
             for sample in content["application/json"]["examples"].values():
-                Completion({}).accept(sample["value"])
+                Completion({}).accept_wire(sample["value"])
                 responses += 1
             for name, sample in content["text/event-stream"]["examples"].items():
                 rows = list(frames([sample["value"].encode()], openai=True))
                 request = payload.get("examples", {}).get(name, {}).get("value", {"stream": True})
                 completion = Completion(request)
                 for row in rows[:-1]:
-                    completion.accept(row["data"])
+                    chunk = row["data"]
+                    completion.accept_wire(chunk)
+                    if completion.include_usage and chunk["choices"]:
+                        assert chunk["usage"] is None, name
                 if rows[-1].get("done"):
                     completion.end()
                 else:
                     assert {"message", "type"} <= rows[-1]["data"]["error"].keys()
                 responses += 1
         elif path.endswith("/ag-ui/agent"):
-            raw = op["responses"]["200"]["content"]["text/event-stream"]["example"]
-            events = list(frames([raw.encode()]))
-            assert events[0]["data"]["type"] == "RUN_STARTED"
-            assert events[-1]["data"]["type"] in ("RUN_FINISHED", "RUN_ERROR")
-            for index, row in enumerate(events):
-                assert int(row["id"]) == index
-                check_event(row["data"])
-            responses += 1
+            sse = op["responses"]["200"]["content"]["text/event-stream"]
+            samples = sse.get("examples") or {"start": {"value": sse["example"]}}
+            for name, sample in samples.items():
+                events = list(frames([sample["value"].encode()]))
+                start, end = events[0]["data"], events[-1]["data"]
+                assert start["type"] == "RUN_STARTED"
+                if name in payload.get("examples", {}):
+                    request = payload["examples"][name]["value"]
+                    for key in ("threadId", "runId"):
+                        assert start[key] == request[key]
+                        if end["type"] == "RUN_FINISHED":
+                            assert end[key] == start[key]
+                assert end["type"] in ("RUN_FINISHED", "RUN_ERROR")
+                for index, row in enumerate(events):
+                    assert int(row["id"]) == index
+                    check_event(row["data"])
+                if end.get("outcome", {}).get("type") == "interrupt":
+                    pending = {item["id"] for item in end["outcome"]["interrupts"]}
+                    resume = payload["examples"]["resume"]["value"]
+                    assert resume["threadId"] == end["threadId"]
+                    assert resume["runId"] != end["runId"]
+                    assert {item["interruptId"] for item in resume["resume"]} == pending
+                responses += 1
     print("PASS YAML examples", requests, "requests", responses, "responses")
 
 

@@ -577,29 +577,21 @@ class AguiAgent:
 
         try:
             run.publish(start)
-            skipped = ctx.cancelled.is_set()
             reply = {}
-            if not skipped:
+            if not ctx.cancelled.is_set():
                 run.worker = asyncio.create_task(work())
                 try:
                     reply = await run.worker or {}
                 except asyncio.CancelledError:
                     if not ctx.cancelled.is_set():
                         raise
+            # finish closes outstanding chunks and reports a clean stop as cancelled.
             terminal = agent.finish(reply, {k: start[k] for k in ("threadId", "runId")})
-            if ctx.cancelled.is_set():
-                terminal = {
-                    "type": "RUN_ERROR",
-                    "code": "RUN_CANCELLED",
-                    "message": "Run cancelled.",
-                }
             current.update(terminal=terminal, state=agent.state)
             record.pop("owner", None)
             record.update(
                 checkpoint=agent.checkpoint,
-                interrupts=pending
-                if skipped
-                else terminal.get("outcome", {}).get("interrupts", []),
+                interrupts=terminal.get("outcome", {}).get("interrupts", []),
             )
             self.storage.write(key, record)
         except (Exception, asyncio.CancelledError) as exc:
@@ -610,12 +602,6 @@ class AguiAgent:
                     terminal = json.loads(public)
             record.pop("owner", None)
             record.update(interrupts=pending, checkpoint=agent.checkpoint)
-            if ctx.cancelled.is_set():
-                terminal = {
-                    "type": "RUN_ERROR",
-                    "code": "RUN_CANCELLED",
-                    "message": "Run cancelled.",
-                }
             current.update(terminal=terminal, state=agent.state)
             try:
                 self.storage.write(key, record)
@@ -636,12 +622,6 @@ class AguiAgent:
             self.app._invocation_semaphore.release()
             self.live.pop(key, None)
             _owners.pop(run.token, None)
-            if ctx.cancelled.is_set():
-                terminal = {
-                    "type": "RUN_ERROR",
-                    "code": "RUN_CANCELLED",
-                    "message": "Run cancelled.",
-                }
             run.publish(terminal)
             run.done.set()
             run.changed.set()
@@ -667,8 +647,7 @@ def _text_input(body: Event) -> None:
     state = body.get("state", {})
     messages = body["messages"]
     require(
-        not body["tools"]
-        and not body.get("resume")
+        not body.get("resume")
         and isinstance(state, dict)
         and not state
         and len(messages) <= 128

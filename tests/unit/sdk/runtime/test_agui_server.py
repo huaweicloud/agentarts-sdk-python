@@ -9,6 +9,7 @@ from agentarts.sdk.runtime import (
     AgentArtsRuntimeApp,
     AguiExecutionError,
     ThreadStore,
+    create_agui_adapter,
     mount_agui_agent,
 )
 
@@ -17,7 +18,6 @@ IDS = {"threadId": "t", "runId": "r"}
 HEAD = {"X-Hw-Agentarts-Session-Id": "t", "Authorization": "Bearer test"}
 RUN = {
     **IDS,
-    "tools": [],
     "context": [],
     "state": {},
     "forwardedProps": {},
@@ -52,6 +52,64 @@ def events(response):
     for index, frame in enumerate(frames):
         assert frame.startswith(f"id: {index}\ndata: ")
     return [json.loads(frame.split("data: ", 1)[1]) for frame in frames]
+
+
+@pytest.mark.parametrize("pending", [[], ["call-1"]])
+def test_pending_tool_call_ids_are_not_published(pending):
+    outcome = {"type": "success", "pendingToolCallIds": pending}
+
+    def execute(body, ctx):
+        return {"outcome": outcome, "result": "answer"}
+
+    app, _ = mount(execute)
+    with TestClient(app, headers=HEAD) as client:
+        terminal = events(client.post(PATH, json=RUN))[-1]
+    assert terminal["type"] == "RUN_FINISHED"
+    assert terminal["outcome"] == {"type": "success"}
+    assert terminal["result"] == "answer"
+    assert outcome == {"type": "success", "pendingToolCallIds": pending}
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        {},
+        {"protocolVersion": "1.0"},
+        {"protocolVersion": "2.0"},
+        {"protocolVersion": "custom"},
+        {"protocolVersion": None},
+        {"protocolVersion": {"major": 2}},
+    ],
+)
+def test_request_protocol_version_is_opaque_to_runtime(extension):
+    received = []
+    missing = object()
+
+    def execute(body, ctx):
+        received.append(body.get("protocolVersion", missing))
+
+    app, _ = mount(execute)
+    with TestClient(app, headers=HEAD) as client:
+        rows = events(client.post(PATH, json={**RUN, **extension}))
+    assert received == [extension.get("protocolVersion", missing)]
+    assert "protocolVersion" not in rows[0]
+    assert rows[-1]["type"] == "RUN_FINISHED"
+
+
+@pytest.mark.parametrize("extension", [{}, {"tools": {"custom": [None, False]}}])
+def test_text_adapter_tools_passthrough(extension):
+    app = AgentArtsRuntimeApp()
+    received = []
+
+    def execute(body, ctx):
+        received.append(body)
+        return "ok"
+
+    create_agui_adapter(app, authenticate=lambda req: ("tenant", "alice"), execute=execute)
+    with TestClient(app, headers=HEAD) as client:
+        rows = events(client.post(PATH, json={**RUN, **extension}))
+    assert rows[-1]["type"] == "RUN_FINISHED"
+    assert {k: v for k, v in received[0].items() if k == "tools"} == extension
 
 
 def test_wire_and_history_removal(tmp_path):
@@ -144,6 +202,7 @@ async def test_disconnect_attach_and_cancel():
         calls.append(body)
         ctx.emit_text("first")
         await ctx.cancelled.wait()
+        return {"result": "partial", "usage": [{"totalTokens": 2}]}
 
     app, agent = mount(execute)
 
@@ -182,10 +241,60 @@ async def test_disconnect_attach_and_cancel():
         rows = []
         while not out.empty():
             rows.append((await out.get())["body"])
-        assert b"RUN_CANCELLED" in b"".join(rows)
+        data = [
+            json.loads(line[6:])
+            for line in b"".join(rows).splitlines()
+            if line.startswith(b"data: ")
+        ]
+        assert data[-2]["type"] == "TEXT_MESSAGE_END"
+        assert data[-1] == {
+            "type": "RUN_FINISHED",
+            **IDS,
+            "outcome": {"type": "cancelled"},
+            "usage": [{"totalTokens": 2}],
+        }
         assert (await c.post(STOP, json=IDS)).status_code == 204
     assert len(calls) == 1
     assert not agent.live
+
+
+def test_interrupt_id_limit_does_not_consume_or_truncate_pending_answer():
+    question = "问" * 128
+
+    def execute(body, ctx):
+        if not ctx.resume:
+            return ctx.interrupt([{"id": question, "reason": "approval"}])
+        return {"result": ctx.resume[0]["interruptId"]}
+
+    app, _ = mount(execute)
+    with TestClient(app, headers=HEAD) as client:
+        start = {**RUN, "runId": "r" * 128, "parentRunId": "p" * 128}
+        first = events(client.post(PATH, json=start))
+        assert first[0]["parentRunId"] == start["parentRunId"]
+        assert first[-1]["outcome"]["interrupts"][0]["id"] == question
+        answer = {"interruptId": question, "status": "resolved"}
+        resume = {**RUN, "messages": [], "runId": "answer", "resume": [answer]}
+        for invalid in ("", question + "x"):
+            bad = {**resume, "resume": [{**answer, "interruptId": invalid}]}
+            response = client.post(PATH, json=bad)
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == "INVALID_AG_UI_REQUEST"
+        assert events(client.post(PATH, json=resume))[-1]["result"] == question
+
+
+def test_oversized_harness_interrupt_is_not_published_or_saved():
+    def execute(body, ctx):
+        if body["runId"] == "r":
+            return ctx.interrupt([{"id": "q" * 129, "reason": "approval"}])
+        return {"result": "ok"}
+
+    app, _ = mount(execute)
+    with TestClient(app, headers=HEAD) as client:
+        result = events(client.post(PATH, json=RUN))[-1]
+        assert result["type"] == "RUN_ERROR"
+        assert result["code"] == "EXECUTION_FAILED"
+        assert "q" * 128 not in json.dumps(result)
+        assert events(client.post(PATH, json={**RUN, "runId": "next"}))[-1]["result"] == "ok"
 
 
 def test_checkpoint_interrupt_resume():
@@ -205,6 +314,52 @@ def test_checkpoint_interrupt_resume():
             "resume": [{"interruptId": "q", "status": "resolved", "payload": "yes"}],
         }
         assert events(c.post(PATH, json=resumed))[-1]["result"] == {"step": 1}
+
+
+@pytest.mark.parametrize("family", ["TEXT_MESSAGE", "REASONING_MESSAGE"])
+@pytest.mark.parametrize("mode", ["CONTENT", "CHUNK"])
+def test_long_delta_preserves_harness_boundaries(family, mode):
+    parts = ["字" * 2049, "🚀ab中" * 1250]
+
+    def execute(body, ctx):
+        role = "assistant" if family == "TEXT_MESSAGE" else "reasoning"
+        if mode == "CONTENT":
+            ctx.emit({"type": family + "_START", "messageId": "a", "role": role})
+        for part in parts:
+            ctx.emit({"type": family + "_" + mode, "messageId": "a", "delta": part})
+        if mode == "CONTENT":
+            ctx.emit({"type": family + "_END", "messageId": "a"})
+
+    app, _ = mount(execute)
+    with TestClient(app, headers=HEAD) as client:
+        stream = events(client.post(PATH, json=RUN))
+    content = [e for e in stream if e["type"] == family + "_CONTENT"]
+    assert [e["delta"] for e in content] == parts
+    assert all(e["messageId"] == "a" for e in content)
+    assert stream[-1]["type"] == "RUN_FINISHED"
+
+
+@pytest.mark.parametrize("extra_byte", [0, 1])
+def test_delta_limit_counts_utf8_event_bytes(extra_byte):
+    event = {"type": "TEXT_MESSAGE_CONTENT", "messageId": "a", "delta": "中"}
+    overhead = len(json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    event["delta"] += "x" * (1024**2 - overhead + extra_byte)
+
+    def execute(body, ctx):
+        ctx.emit({"type": "TEXT_MESSAGE_START", "messageId": "a", "role": "assistant"})
+        ctx.emit(event)
+        ctx.emit({"type": "TEXT_MESSAGE_END", "messageId": "a"})
+
+    app, _ = mount(execute)
+    with TestClient(app, headers=HEAD) as client:
+        stream = events(client.post(PATH, json=RUN))
+    if extra_byte:
+        assert stream[-1]["type"] == "RUN_ERROR"
+        assert stream[-1]["code"] == "EXECUTION_FAILED"
+        assert all("delta" not in item for item in stream)
+    else:
+        assert stream[-1]["type"] == "RUN_FINISHED"
+        assert [item for item in stream if "delta" in item] == [event]
 
 
 def test_chunks_and_sequences():
@@ -305,6 +460,69 @@ def test_text_adapter_preflight_and_output():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", [PATH, STOP])
+async def test_http_errors_before_stream(path):
+    async def slow_body():
+        await asyncio.sleep(5)
+        yield b"{}"
+
+    app, agent = mount(lambda *_: None, max_body_bytes=256, body_timeout=0.05)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://local", headers=HEAD
+    ) as client:
+        for status, code, options in [
+            (
+                403,
+                "ORIGIN_NOT_ALLOWED",
+                {"json": IDS, "headers": {"Origin": "https://other.invalid"}},
+            ),
+            (
+                415,
+                "UNSUPPORTED_MEDIA_TYPE",
+                {"content": "text", "headers": {"Content-Type": "text/plain"}},
+            ),
+            (413, "PAYLOAD_TOO_LARGE", {"json": {"x": "x" * 300}}),
+            (
+                408,
+                "BODY_TIMEOUT",
+                {"content": slow_body(), "headers": {"Content-Type": "application/json"}},
+            ),
+            (503, "RUNTIME_DRAINING", {"json": IDS}),
+        ]:
+            if status == 503:
+                await agent.shutdown()
+            res = await client.post(path, **options)
+            assert res.status_code == status
+            assert res.headers["content-type"] == "application/json"
+            assert res.json() == {
+                "error": {"code": code, "message": code.replace("_", " ").capitalize()}
+            }
+            assert not agent.live
+
+
+@pytest.mark.asyncio
+async def test_unclean_stop_reports_run_error():
+    started = asyncio.Event()
+
+    async def execute(body, ctx):
+        ctx.emit({"type": "STEP_STARTED", "stepName": "unfinished"})
+        started.set()
+        await ctx.cancelled.wait()
+
+    app, _ = mount(execute)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://local", headers=HEAD
+    ) as client:
+        request = asyncio.create_task(client.post(PATH, json=RUN))
+        await asyncio.wait_for(started.wait(), 2)
+        assert (await client.post(STOP, json=IDS)).status_code == 204
+        rows = events(await asyncio.wait_for(request, 2))
+        assert rows[-1]["type"] == "RUN_ERROR"
+        assert rows[-1]["message"]
+        assert not any(row["type"] == "RUN_FINISHED" for row in rows)
+
+
+@pytest.mark.asyncio
 async def test_timeout_and_limits():
     async def execute(body, ctx):
         await ctx.cancelled.wait()
@@ -314,7 +532,11 @@ async def test_timeout_and_limits():
         transport=httpx.ASGITransport(app=app), base_url="http://local", headers=HEAD
     ) as c:
         assert (await c.post(PATH, json={**RUN, "state": {"x": "y" * 300}})).status_code == 413
-        assert events(await c.post(PATH, json=RUN))[-1]["code"] == "RUN_CANCELLED"
+        assert events(await c.post(PATH, json=RUN))[-1] == {
+            "type": "RUN_FINISHED",
+            **IDS,
+            "outcome": {"type": "cancelled"},
+        }
         assert not agent.live
         assert not app._invocation_semaphore.locked()
         await agent.unmount()
@@ -361,6 +583,37 @@ def test_interrupt_ids_are_scoped_and_cannot_be_consumed_twice():
         assert len(starts) == 2
 
 
+def test_resume_rejects_invalid_answers_without_consuming_pending_interrupts():
+    def execute(body, ctx):
+        if not ctx.resume:
+            return ctx.interrupt(
+                [
+                    {"id": "q1", "reason": "approval"},
+                    {"id": "q2", "reason": "approval", "expiresAt": "2000-01-01T00:00:00Z"},
+                ]
+            )
+        return {"result": ctx.resume}
+
+    app, _ = mount(execute)
+    first = {"interruptId": "q1", "status": "resolved", "payload": False, "metadata": {"v": 1}}
+    second = {"interruptId": "q2", "status": "cancelled"}
+    with TestClient(app, headers=HEAD) as client:
+        assert events(client.post(PATH, json=RUN))[-1]["outcome"]["type"] == "interrupt"
+        body = {**RUN, "runId": "next", "messages": [], "resume": [first, second]}
+        for change, status, code in [
+            ({"runId": RUN["runId"]}, 409, "RUN_ALREADY_EXISTS"),
+            ({"forwardedProps": attach()["forwardedProps"]}, 400, "INVALID_ATTACH"),
+            ({"resume": [first]}, 400, "INCOMPLETE_RESUME"),
+            ({"resume": [first, first]}, 400, "INVALID_RESUME"),
+            ({"resume": [{**first, "status": "approved"}, second]}, 400, "INVALID_AG_UI_REQUEST"),
+            ({"resume": [first, {**second, "status": "resolved"}]}, 400, "EXPIRED_INTERRUPT"),
+        ]:
+            response = client.post(PATH, json={**body, **change})
+            assert response.status_code == status
+            assert response.json()["error"]["code"] == code
+        assert events(client.post(PATH, json=body))[-1]["result"] == [first, second]
+
+
 def test_stop_requires_matching_session_header():
     async def execute(body, ctx):
         assert ctx.session_id == "t"
@@ -379,6 +632,69 @@ def test_stop_requires_matching_session_header():
             client.post(STOP, json=IDS, headers={"X-Hw-Agentarts-Session-Id": "other"}).status_code
             == 400
         )
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_tool_result_preserves_content_parts_in_stream_and_messages(direct):
+    parts = [
+        {"type": "text", "id": "part1", "text": "报告", "metadata": {"page": 1}},
+        {"type": "image", "source": {"type": "url", "value": "https://example.invalid/a.png"}},
+        {"type": "audio", "source": {"type": "data", "value": "YQ==", "mimeType": "audio/wav"}},
+        {"type": "video", "source": {"type": "file", "value": "video-id", "provider": "demo"}},
+        {"type": "document", "source": {"type": "file", "value": "report-id"}, "extra": True},
+    ]
+    messages = []
+
+    def execute(body, ctx):
+        call = ctx.call_tool("report", {})
+        if direct:
+            ctx.emit(
+                {
+                    "type": "TOOL_CALL_RESULT",
+                    "messageId": "result",
+                    "toolCallId": call,
+                    "content": parts,
+                }
+            )
+        else:
+            ctx.tool_result(call, parts)
+        messages.extend(ctx.messages)
+
+    app, _ = mount(execute)
+    with TestClient(app, headers=HEAD) as client:
+        stream = events(client.post(PATH, json=RUN))
+    result = next(e for e in stream if e["type"] == "TOOL_CALL_RESULT")
+    assert result["content"] == parts
+    assert messages[-1]["content"] == parts
+    assert messages[-1]["toolCallId"] == result["toolCallId"]
+    assert stream[-1]["outcome"] == {"type": "success"}
+
+
+@pytest.mark.parametrize(
+    "content,structured",
+    [
+        ([], True),
+        ([{"type": "text", "text": "a"}] * 1000, True),
+        ([{"type": "text", "text": "a"}] * 1001, False),
+        ([{"order": 12}], False),
+        ([{"type": "text", "text": "x"}, 42], False),
+        ([{"type": "text", "text": "x", "metadata": "bad"}], False),
+        ([{"type": "text", "text": "x", "id": "x" * 129}], False),
+        ([{"type": "image", "source": {"type": "data", "value": "YQ=="}}], False),
+    ],
+)
+def test_tool_result_distinguishes_parts_from_json_lists(content, structured):
+    def execute(body, ctx):
+        ctx.tool_result("tool", content)
+
+    app, _ = mount(execute)
+    with TestClient(app, headers=HEAD) as client:
+        stream = events(client.post(PATH, json=RUN))
+    result = next(e for e in stream if e["type"] == "TOOL_CALL_RESULT")
+    if structured:
+        assert result["content"] == content
+    else:
+        assert json.loads(result["content"]) == content
 
 
 def test_attachment_forwarding_and_file_result():
@@ -413,7 +729,6 @@ def test_attachment_forwarding_and_file_result():
     body = {
         **RUN,
         "messages": [{"id": "m", "role": "user", "content": parts}],
-        "tools": [{"name": "make_report", "description": "Prepare a CSV result"}],
     }
     with TestClient(app, headers=HEAD) as client:
         stream = events(client.post(PATH, json=body))

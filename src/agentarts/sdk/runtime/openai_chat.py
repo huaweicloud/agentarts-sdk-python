@@ -14,7 +14,15 @@ from weakref import WeakSet
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from ._openai_chat import EFFORTS, Completion, InvalidParameter, check, text, validate
+from ._openai_chat import (
+    CLIENT_TOOL_PARAMS,
+    EFFORTS,
+    Completion,
+    InvalidParameter,
+    check,
+    text,
+    validate,
+)
 from .protocols import Context, ProtocolFailure, context, payload, require, resolve, sse
 
 if TYPE_CHECKING:
@@ -79,7 +87,11 @@ def _error(exc: Exception) -> tuple[int, Row]:
         status, code, message, param = exc.status, exc.code, exc.message, exc.param
     elif isinstance(exc, InvalidParameter):
         status, param = 400, exc.field
-        message = "Invalid parameter: " + param
+        if param in CLIENT_TOOL_PARAMS:
+            code = "unsupported_parameter"
+            message = "Client-side tools are not supported"
+        else:
+            message = "Invalid parameter: " + param
     elif isinstance(exc, ProtocolFailure) and type(exc.status) is int and 400 <= exc.status <= 599:
         status = exc.status
     elif isinstance(exc, asyncio.TimeoutError):
@@ -110,7 +122,7 @@ async def _stream(source: Any, completion: Completion, ctx: Context, send: Send)
     tail: list[bytes] = []
     try:
         async for row in iterator:
-            completion.accept(row)
+            row = completion.accept(row)
             if not row["choices"] and not completion.include_usage:
                 continue
             outgoing = dict(row)
@@ -195,7 +207,7 @@ class OpenAIChatRegistration:
                 request.scope, request.receive, send
             )
 
-        validate(body)
+        body = validate(body)
         check(body.get("model", "agentarts") in ("agentarts", self.bound_model), "model")
         effort = body.get("reasoning_effort")
         if effort is not None and self.reasoning_efforts is not None:
@@ -219,8 +231,7 @@ class OpenAIChatRegistration:
                     if close is not None:
                         await close()
                     raise ProtocolFailure(500, "invalid_response")
-                completion.accept(source)
-                await reply(source)
+                await reply(completion.accept(source))
         finally:
             if done is None:
                 slots.release()

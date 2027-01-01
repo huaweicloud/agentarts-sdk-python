@@ -96,6 +96,30 @@ def test_direct_json_multimodal_and_passthrough(chat):
     assert client.get("/v1/models").status_code == 404
 
 
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("temperature", 3),
+        ("top_p", -1),
+        ("max_tokens", "auto"),
+        ("max_completion_tokens", True),
+        ("frequency_penalty", 4),
+        ("presence_penalty", -4),
+        ("store", "provider-default"),
+        ("logprobs", 5),
+        ("response_format", {"type": "custom"}),
+        ("stop", ["a", "b", "c", "d", "e"]),
+        ("n", 0),
+    ],
+)
+def test_undeclared_options_reach_adapter_unchanged(chat, field, value):
+    client, adapter = chat
+    body = {**REQUEST, field: value}
+    response = client.post(PATH, json=body)
+    assert response.status_code == 200
+    assert adapter.last[0] == body
+
+
 def test_stream_including_usage(chat):
     client, adapter = chat
     response = client.post(
@@ -111,32 +135,107 @@ def test_stream_including_usage(chat):
     assert not adapter.last[1].cancelled.is_set()
 
 
-def test_tool_calls(chat):
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("tools", [{"type": "function", "function": {"name": "weather"}}]),
+        ("tool_choice", "auto"),
+        ("tool_choice", "none"),
+        ("parallel_tool_calls", False),
+        ("functions", [{"name": "weather"}]),
+        ("function_call", "auto"),
+    ],
+)
+def test_client_tool_parameters_rejected_before_dispatch(chat, field, value):
     client, adapter = chat
-    tool = {"type": "function", "function": {"name": "weather", "arguments": "{}"}, "id": "call_a"}
-    request = {
-        **REQUEST,
-        "tools": [{"type": "function", "function": {"name": "weather"}}],
-        "tool_choice": "auto",
-    }
+    res = client.post(PATH, json={**REQUEST, field: value})
+    assert res.status_code == 400
+    error = res.json()["error"]
+    assert error["code"] == "unsupported_parameter"
+    assert error["param"] == field
+    assert not hasattr(adapter, "last")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"usage": None},
+        {"usage": {"prompt_tokens": 2, "completion_tokens": 0, "total_tokens": 2}},
+    ],
+    ids=["missing", "null", "counts"],
+)
+def test_non_streaming_usage(chat, extra):
+    client, adapter = chat
+    source = {}
 
     def answer(body, ctx):
-        response = completion(ctx)
-        response["choices"][0].update(
-            message={"role": "assistant", "content": None, "tool_calls": [tool]},
-            finish_reason="tool_calls",
-        )
-        return response
+        source.update(completion(ctx), **extra)
+        return source
 
     adapter.start_chat = answer
-    message = client.post(PATH, json=request).json()["choices"][0]["message"]
-    assert message["tool_calls"] == [tool]
-    followup = [
-        *REQUEST["messages"],
-        message,
-        {"role": "tool", "tool_call_id": "call_a", "content": "fine"},
+    response = client.post(PATH, json=REQUEST)
+    assert response.status_code == 200
+    assert ("usage" in source) == ("usage" in extra)
+    assert source.get("usage") == extra.get("usage")
+    expected = dict(source)
+    if extra.get("usage") is None:
+        expected.pop("usage", None)
+    assert response.json() == expected
+
+
+def test_only_final_answer_leaves_harness(chat):
+    client, adapter = chat
+
+    def answer(body, ctx):
+        result = completion(ctx)
+        # A provider SDK may serialize unused optional fields as null.
+        result["choices"][0]["message"].update(tool_calls=None, function_call=None)
+        return result
+
+    adapter.start_chat = answer
+    response = client.post(PATH, json=REQUEST)
+    assert response.status_code == 200
+    assert response.json()["choices"] == [
+        {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hi"}}
     ]
-    assert client.post(PATH, json={**REQUEST, "messages": followup}).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "reason,fields",
+    [
+        (
+            "stop",
+            {
+                "tool_calls": [
+                    {
+                        "id": "c",
+                        "type": "function",
+                        "function": {"name": "private", "arguments": "{}"},
+                    }
+                ]
+            },
+        ),
+        ("stop", {"function_call": {"name": "private", "arguments": "{}"}}),
+        ("tool_calls", {}),
+        ("length", {}),
+        ("content_filter", {}),
+    ],
+)
+def test_bad_completion_is_private(chat, reason, fields):
+    client, adapter = chat
+
+    def answer(body, ctx):
+        result = completion(ctx)
+        choice = result["choices"][0]
+        choice["finish_reason"] = reason
+        choice["message"].update(fields)
+        return result
+
+    adapter.start_chat = answer
+    response = client.post(PATH, json=REQUEST)
+    assert response.status_code == 500
+    assert "private" not in response.text
 
 
 @pytest.mark.parametrize(
@@ -147,11 +246,8 @@ def test_tool_calls(chat):
         {"messages": [{"role": "bad", "content": "x"}]},
         {"messages": [{"role": "tool", "content": "x"}]},
         {"stream": "yes"},
-        {"temperature": 3},
-        {"top_p": -1},
-        {"max_completion_tokens": True},
         {"stream_options": {}},
-        {"n": 0},
+        {"stream": True, "stream_options": {"include_usage": "yes"}},
         {"model": None},
         {"tools": [{}]},
         {"tool_choice": {"type": "function", "function": {}}},
@@ -175,30 +271,38 @@ def test_invalid_request(chat, patch):
     assert not hasattr(adapter, "last")
 
 
-def test_tool_call_chunks(chat):
+@pytest.mark.parametrize(
+    "delta,reason",
+    [
+        ({"tool_calls": [{"index": 0, "function": {"arguments": "private"}}]}, None),
+        ({"function_call": {"arguments": "private"}}, None),
+        ({}, "tool_calls"),
+    ],
+)
+def test_client_tool_chunks_are_not_forwarded(chat, delta, reason):
     client, adapter = chat
 
     async def output(body, ctx):
-        for i, arguments in enumerate(['{"arg":', '"value"}']):
-            tool = {"index": 0, "function": {"arguments": arguments}}
-            if not i:
-                tool.update(id="call_1", type="function")
-                tool["function"]["name"] = "demo"
-            choice = {
-                "index": 0,
-                "delta": {"role": "assistant", "tool_calls": [tool]},
-                "finish_reason": "tool_calls" if i else None,
-            }
-            yield {**completion(ctx), "object": "chat.completion.chunk", "choices": [choice]}
+        frame = {**completion(ctx), "object": "chat.completion.chunk"}
+        yield {
+            **frame,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "tool_calls": None},
+                    "finish_reason": None,
+                }
+            ],
+        }
+        yield {**frame, "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
 
     adapter.start_chat = output
-    result = client.post(PATH, json={**REQUEST, "stream": True})
-    chunks = result.text.strip().split("\n\n")
-    assert chunks.pop() == "data: [DONE]"
-    choices = [json.loads(line[6:])["choices"][0] for line in chunks]
-    assert choices[-1]["finish_reason"] == "tool_calls"
-    arguments = "".join(c["delta"]["tool_calls"][0]["function"]["arguments"] for c in choices)
-    assert json.loads(arguments) == {"arg": "value"}
+    res = client.post(PATH, json={**REQUEST, "stream": True})
+    assert res.status_code == 200
+    assert "private" not in res.text
+    assert "tool_calls" not in res.text
+    assert "[DONE]" not in res.text
+    assert '"error":' in res.text
 
 
 def test_bad_delta_is_private(chat):
@@ -296,10 +400,45 @@ def test_public_status(chat, status, kind):
     assert response.json()["error"]["type"] == kind
 
 
+def test_requested_usage_unavailable_still_finishes(chat):
+    client, adapter = chat
+
+    async def output(body, ctx):
+        base = {**completion(ctx), "object": "chat.completion.chunk"}
+        yield {
+            **base,
+            "choices": [
+                {"index": 0, "delta": {"role": "assistant", "content": "hi"}, "finish_reason": None}
+            ],
+        }
+        yield {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+
+    adapter.start_chat = output
+    response = client.post(
+        PATH, json={**REQUEST, "stream": True, "stream_options": {"include_usage": True}}
+    )
+    assert response.status_code == 200
+    frames = response.text.strip().split("\n\n")
+    assert frames.pop() == "data: [DONE]"
+    chunks = [json.loads(line.removeprefix("data: ")) for line in frames]
+    assert len(chunks) == 2
+    assert chunks[0]["choices"][0]["delta"]["content"] == "hi"
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    assert all(row["usage"] is None for row in chunks)
+
+
 @pytest.mark.parametrize(
-    "patch", [{"id": "other"}, {"created": 100}, {"model": "other"}, {"choices": []}, {}]
+    "patch",
+    [
+        {"id": "other"},
+        {"created": 100},
+        {"model": "other"},
+        {"choices": []},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": None}]},
+        {"usage": {"total_tokens": -1}},
+    ],
 )
-def test_broken_or_missing_usage_does_not_signal_success(chat, patch):
+def test_incomplete_or_invalid_stream_does_not_signal_success(chat, patch):
     client, adapter = chat
 
     async def output(body, ctx):
