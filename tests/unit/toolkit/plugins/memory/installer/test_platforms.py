@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import sys
+from pathlib import Path
+
+import pytest
 
 from agentarts.toolkit.plugins.memory.installer import platforms
 from agentarts.toolkit.plugins.memory.installer.platforms import PLATFORMS, detect_all, get_platform
@@ -33,6 +37,16 @@ def _make_creds():
         ENV_API_KEY: "test-api-key-abcdef-123456",
         ENV_REGION: "cn-north-4",
     }
+
+
+def test_windows_profile_uses_tmp_path(tmp_path: Path) -> None:
+    # Exercise Windows tilde expansion even when CI runs on Linux.
+    assert ntpath.expanduser("~") == str(tmp_path)
+
+
+def test_windows_hermes_home_uses_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert expand(hermes_home()) == str(tmp_path / ".hermes")
 
 
 # ── Registry tests ──────────────────────────────────────────────────
