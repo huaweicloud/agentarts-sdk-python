@@ -2,7 +2,7 @@
 memories and profile templates, plus the session/message extensions
 (enable_session_auth, session multi-value filter, cursor pagination)."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -290,11 +290,30 @@ class TestMemoryClientDelegation:
         assert request.enable_session_auth is True
         assert request.scope == {"actor_id": "a-1"}
 
+    def test_list_sessions_preserves_positional_pagination(self):
+        with MemoryClient(region_name="cn-north-4", api_key="test-key") as client:
+            with patch.object(
+                client._data_plane.client, "_make_request", return_value={}
+            ) as request:
+                client.list_sessions("space", "a-1", 5, 10)
+
+        assert request.call_args.kwargs["params"] == {"actor_id": "a-1", "limit": 5, "offset": 10}
+
+    @pytest.mark.asyncio
+    async def test_async_list_sessions_preserves_positional_pagination(self):
+        async with AsyncMemoryClient(region_name="cn-north-4", api_key="test-key") as client:
+            with patch.object(
+                client._async_data_plane.client, "_make_request", return_value={}
+            ) as request:
+                await client.list_sessions("space", "a-1", 5, 10)
+
+        assert request.call_args.kwargs["params"] == {"actor_id": "a-1", "limit": 5, "offset": 10}
+
     def test_list_sessions_passes_session_ids(self):
         client = _client()
         client.list_sessions("space", actor_id="a-1", session_ids=["s-1", "s-2"])
         client._data_plane.list_sessions.assert_called_once_with(
-            "space", "a-1", ["s-1", "s-2"], 20, 0
+            "space", "a-1", 20, 0, session_ids=["s-1", "s-2"]
         )
 
     def test_list_messages_passes_cursor_params(self):

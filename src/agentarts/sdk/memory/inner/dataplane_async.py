@@ -95,9 +95,9 @@ class _AsyncDataPlane:
         self,
         space_id: str,
         actor_id: str | None = None,
-        session_ids: list[str] | None = None,
         limit: int = 20,
         offset: int = 0,
+        session_ids: list[str] | None = None,
     ) -> SessionListResponse:
         """List sessions in a space - identical to sync version."""
         if not space_id:

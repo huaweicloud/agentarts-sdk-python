@@ -105,9 +105,9 @@ class _DataPlane:
         self,
         space_id: str,
         actor_id: str | None = None,
-        session_ids: list[str] | None = None,
         limit: int = 20,
         offset: int = 0,
+        session_ids: list[str] | None = None,
     ) -> SessionListResponse:
         """
         List sessions in a space.
@@ -115,9 +115,9 @@ class _DataPlane:
         Args:
             space_id: Space ID
             actor_id: Filter by Actor ID (optional)
-            session_ids: Filter by session IDs (optional, multi-value)
             limit: Page size (1-20, default 20)
             offset: Pagination offset (default 0)
+            session_ids: Filter by session IDs (optional, multi-value)
 
         Returns:
             SessionListResponse: Paginated session list

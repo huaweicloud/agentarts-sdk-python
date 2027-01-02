@@ -207,13 +207,13 @@ class AsyncMemoryClient:
         self,
         space_id: str,
         actor_id: str | None = None,
-        session_ids: list[str] | None = None,
         limit: int = 20,
         offset: int = 0,
+        session_ids: list[str] | None = None,
     ) -> SessionListResponse:
         """List sessions in a space - identical to sync version."""
         return await self._async_data_plane.list_sessions(
-            space_id, actor_id, session_ids, limit, offset
+            space_id, actor_id, limit, offset, session_ids=session_ids
         )
 
     async def delete_session(self, space_id: str, session_id: str) -> None:

@@ -461,19 +461,19 @@ class MemoryHttpService:
         self,
         space_id: str,
         actor_id: str | None = None,
-        session_ids: list[str] | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        session_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """List sessions in a space.
 
         Args:
             space_id: Space ID
             actor_id: Filter by Actor ID (optional)
-            session_ids: Filter by session IDs (optional, comma-joined multi-value,
-                at most 100 server-side)
             limit: Page size (1-20, default 20)
             offset: Pagination offset (default 0)
+            session_ids: Filter by session IDs (optional, comma-joined multi-value,
+                at most 100 server-side)
 
         Returns:
             dict containing items, total, limit, offset
