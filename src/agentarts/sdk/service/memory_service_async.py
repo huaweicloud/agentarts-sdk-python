@@ -365,9 +365,9 @@ class AsyncMemoryHttpService:
         self,
         space_id: str,
         actor_id: str | None = None,
-        session_ids: list[str] | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        session_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """List sessions in a space - identical to sync version."""
         params: dict[str, Any] = {}

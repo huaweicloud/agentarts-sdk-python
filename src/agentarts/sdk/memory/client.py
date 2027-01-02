@@ -518,9 +518,9 @@ class MemoryClient:
         self,
         space_id: str,
         actor_id: str | None = None,
-        session_ids: list[str] | None = None,
         limit: int = 20,
         offset: int = 0,
+        session_ids: list[str] | None = None,
     ) -> SessionListResponse:
         """
         List sessions in a space.
@@ -528,9 +528,9 @@ class MemoryClient:
         Args:
             space_id: Space ID
             actor_id: Filter by Actor ID (optional)
-            session_ids: Filter by session IDs (optional, at most 100, multi-value)
             limit: Page size (1-20, default 20)
             offset: Pagination offset (default 0)
+            session_ids: Filter by session IDs (optional, at most 100, multi-value)
 
         Returns:
             SessionListResponse: Paginated session list
@@ -539,7 +539,9 @@ class MemoryClient:
             >>> sessions = client.list_sessions("space-123")
             >>> sessions = client.list_sessions("space-123", actor_id="user-456")
         """
-        return self._data_plane.list_sessions(space_id, actor_id, session_ids, limit, offset)
+        return self._data_plane.list_sessions(
+            space_id, actor_id, limit, offset, session_ids=session_ids
+        )
 
     def delete_session(self, space_id: str, session_id: str) -> None:
         """
